@@ -1,6 +1,6 @@
 # Planned features
 
-Nothing here is built yet. Each section lists what has been decided, what's still open,
+The trip view is built; favourites and search aren't yet. Each section lists what has been decided, what's still open,
 and the expected results on the test network in [`testdata/`](../testdata/README.md),
 ready to become tests.
 
@@ -13,69 +13,52 @@ Rules that stay in force:
 - **The live feed is authoritative.** Every departure it returns is shown. Countdowns
   come only from live data, and timetable-only times are underlined.
 
-## Trip view: times at the following stops
+## Trip view: times at the following stops (built)
 
 **Use case:** "My bus comes in 3 minutes and I'm riding 5 stops. When do I arrive?"
 
-### Decided
+Built in `src/components/trip_stops.rs`, with the trip chosen in `build_rows`
+(`src/components/stop.rs`) and loaded by `db::trip_stops`.
 
-- Tapping a departure **row** opens that row's **next departure**: the one its countdown
-  or next time refers to. Individual times in the row aren't tappable.
-- The view lists that trip's times at **every following stop, to the end of the line**.
-- Times come from the **timetable**. They're probably shown as clock times (12:20),
-  because a countdown would suggest live accuracy (see the open questions).
-- If the live feed shows the vehicle running late, show **how the times might shift**.
-  This is an indication next to the timetable time, not a replacement for it.
+### How it works
+
+- Tapping a departure **row** opens an accordion under it with the trip of the row's
+  **next departure**: the one its countdown counts down to, or else its first time.
+  Individual times aren't tappable. **Several rows** can be open at once.
+- The list shows **5 stops at a time** and scrolls. It opens with **your stop at the
+  top**. The stops before it are **greyed out** above, and the stops after it run **to
+  the end of the line**.
+- **Your stop's line** shows what the row shows: the countdown when live, otherwise the
+  clock time.
+- **Following stops** show the timetable's clock time. When the live feed says the bus
+  is late, each one gets **`+N`**. Early buses get no marker. The delay is the current
+  one, applied to every stop as an indication: a bus can catch up or fall further behind.
+- **No timetable trip** (a run only the feed knows): "No timetable for this departure".
+- **Trip ending at your stop** (a terminus, or the end of a loop): the list still shows
+  the trip, with your stop as its last line and "Ends here" in place of the time.
+- **Two variants at the same minute:** the one with the lower variant id opens.
+- As the row's next departure changes, an open accordion follows it to the new trip.
 
 ### Matching a row to a trip
 
-The trip is identified by the route type, the stop, the next departure's scheduled
-minute and the service day. Look for a trip of that route type that passes the stop at
-that minute and runs that day. Live departures match the same way: the feed's
-`ScheduleTimeInSeconds / 60` uses the same minute numbering as the timetable, which
-keeps counting past midnight (00:01 is minute 1441).
+Timetable entries carry their `trip_id` and the stop's position (`seq`), so a row knows
+its trip directly. A live departure is matched by route type and scheduled minute at the
+stop: the feed's `ScheduleTimeInSeconds / 60` uses the same minute numbering as the
+timetable, which keeps counting past midnight (00:01 is minute 1441). A late bus whose
+scheduled minute has already passed still matches its own trip. The delay is
+`ExpectedTimeInSeconds / 60` minus the scheduled minute.
 
-A late bus whose scheduled minute has already passed still matches its own trip,
-because matching uses the scheduled minute, not the expected one.
+### Still open
 
-### Data: done
-
-The timetables are in SQLite (`src/utils/transit/db.rs`), which keeps whole trips:
-
-- **`variants`:** one per `routes.txt` row: route type, destination, name.
-- **`variant_stops`:** each variant's ordered stops (`seq`). A loop lists its first stop
-  twice.
-- **`special_days`:** per variant, days that run another weekday's timetable (0 = not
-  running).
-- **`trips`:** variant, weekday bits, valid from/to.
-- **`stop_times`:** one row per trip and stop position: `(trip_id, seq, minute)`.
-
-Following a trip from the tapped stop is a lookup in `stop_times` by `trip_id`, joined to
-`variant_stops` for the stop ids. `db::stop_timetable` finds a stop's trips through
-`variant_stops`, so the trip behind a row's next departure is the one with that stop,
-minute and service day. It doesn't return the trip id yet; the trip view will add it.
-Favourites and search will use the same database.
-
-### Open questions (ask before building)
-
-1. **Your stop's own line:** should it show the timetable time plus the live expected
-   time ("14:30, expected 14:33"), or match the countdown on the row you tapped?
-2. **Early buses:** the feed can report negative delays. Show `−1`, or show only lateness?
-3. **Arrival or departure:** `routes.txt` has one time per stop, which in practice is the
-   departure time. Should the column just be called "time", or should the difference be
-   made explicit?
-4. **Earlier stops:** hide the stops before yours completely, or show them greyed out
-   above it?
-5. **Clock times or countdown** for the following stops. Clock times are the current
-   leaning.
-6. **Delay marker:** shift every following stop by the current delay (simplest), or
-   something smarter? A bus can catch up or fall further behind.
-7. **Route only the feed knows** (no matching timetable trip): what does tapping it show?
-8. **Loop routes:** at the end of a loop the same stop comes up again. If the row's next
-   time is the trip's final arrival back at this stop, there are no following stops.
-   Should that pass count as a departure?
-9. **Last stop of a line:** tapping a row at the terminus has nothing to list.
-10. **Two variants at the same minute** at one stop: which one opens?
+- **Buses that continue after the terminus.** Many buses in Tallinn turn around at the
+  terminus and continue in the opposite direction, so you can board there. In the feed,
+  the same route's next departure from that stop (or its same-named platform) usually
+  leaves 0–5 minutes after the arrival, but the feed doesn't say which vehicle runs which
+  trip. This needs testing in the field first, and will most likely need a hardcoded
+  list of stops where buses continue rather than going to the depot. Until then, the
+  trip just ends there.
+- **Arrival or departure:** `routes.txt` has one time per stop, which in practice is the
+  departure time. The view just shows "the time".
 
 ### Expected results on the test network
 
@@ -85,13 +68,13 @@ Wednesday is day 20789. Delays come from `testdata/departures.txt`.
 |---|---|---|---|---|---|
 | 1 | Viru, Wed 07:55 | Bus 5 | 08:00, live | Viru 08:00 → Kaubamaja 08:02 → Linnahall 08:07 → Kadriorg 08:12 | +1 min |
 | 2 | Viru, Wed 07:55 | T1 | 07:50, late, scheduled time passed | Viru 07:50 → Kadriorg 07:54 | +8 min |
-| 3 | Viru, Wed 07:55 | Bus 73 | 08:10, live only | No timetable trip (question 7) | – |
+| 3 | Viru, Wed 07:55 | Bus 73 | 08:10, live only | "No timetable for this departure" | – |
 | 4 | Kaubamaja, Wed 07:55 | Bus 5 | 08:02, timetable | Kaubamaja 08:02 → Linnahall 08:07 → Kadriorg 08:12 | none |
 | 5 | Kaubamaja, Wed 08:05 | Bus 5 | 08:17, short variant `a-b1` | Kaubamaja 08:17 → Linnahall 08:22 (end of that variant) | none |
 | 6 | Viru, Wed 23:45 | Bus 5 | 23:50 | Viru 23:50 → Kaubamaja 23:52 → Linnahall 23:57 → Kadriorg 00:04 | none |
 | 7 | Viru, Sat 08:00 | Bus 9 | 10:00, loop | Viru 10:00 → Ringi 10:05 → Ringi lõpp 10:10 → Viru 10:15 | none |
-| 8 | Viru, Wed 10:12 | Bus 9 | 10:15, end of loop | Question 8 | none |
-| 9 | Kadriorg, Wed 23:55 | Bus 5 | 00:04, terminus | Question 9 | none |
+| 8 | Viru, Wed 10:12 | Bus 9 | 10:15, end of loop | Viru 10:00 → Ringi → Ringi lõpp greyed, Viru "Ends here" | none |
+| 9 | Kadriorg, Wed 23:55 | Bus 5 | 00:04, terminus | Earlier stops greyed, Kadriorg "Ends here" | none |
 | 10 | Viru, Thu 24 Dec 08:00 | T1 | 10:10, Sunday timetable | Viru 10:10 → Kadriorg 10:14 | none |
 | 11 | Viru, Wed 07:55 | T1 | Must not pick the expired 08:05 trip | (covered by row 2) | |
 
