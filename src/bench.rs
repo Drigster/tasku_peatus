@@ -209,6 +209,20 @@ fn bench_speed() {
             }
         }
     }
+    report(
+        "5. load the search index",
+        &measure(30, || imp::search_index(&data).stops.len()),
+    );
+    let index = imp::search_index(&data);
+    println!("   {} searchable stops", index.stops.len());
+    for query in ["volta", "parnu", "kadriog", "1218", "a"] {
+        let timing = measure(1000, || index.search(query).len());
+        report(
+            &format!("6. search {query:?} ({} results)", index.search(query).len()),
+            &timing,
+        );
+    }
+
     let dump_path = snapshot_dir().join(format!("rows-{}.txt", imp::TAG));
     fs::write(&dump_path, dump).unwrap();
     println!("   rows written to {}", dump_path.display());
@@ -283,6 +297,10 @@ mod imp {
     }
 
     /// What `use_stops` does before the first nearby-stop lookup.
+    pub fn search_index(data: &Loaded) -> crate::utils::search::SearchIndex {
+        crate::utils::search::SearchIndex::new(db::search_stops(&data.conn).unwrap())
+    }
+
     pub fn start(dir: &Path) -> Loaded {
         let conn = open_db(&db_path(dir)).unwrap();
         let depot_destinations = db::depot_destinations(&conn).unwrap();

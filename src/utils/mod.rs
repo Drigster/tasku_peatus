@@ -4,6 +4,7 @@ pub mod geoclue;
 pub mod jni_utils;
 pub mod favourites;
 pub mod log_file;
+pub mod search;
 pub mod preferences;
 pub mod text_utils;
 pub mod transit;
