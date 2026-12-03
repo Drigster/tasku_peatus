@@ -5,12 +5,26 @@ use freya::{prelude::*, radio::Radio};
 
 use crate::{
     launch_config::{Data, DataChannel},
-    utils::transit::parsers::departures::get_departures,
+    utils::transit::parsers::{departures::get_departures, stops::StopRadius},
 };
+
+/// The SIRI ids of the nearby and favourite stops, each once.
+fn siri_ids(nearby: &[StopRadius], favourites: &[StopRadius]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for stop in nearby.iter().chain(favourites) {
+        if !ids.contains(&stop.siri_id) {
+            ids.push(stop.siri_id.clone());
+        }
+    }
+    ids
+}
 
 pub fn use_departures(radio: &Radio<Data, DataChannel>) {
     let stops_radius = radio.slice(DataChannel::StopsRadiusUpdate, |s| {
         &s.transit_data.stops_radius
+    });
+    let favourite_stops = radio.slice(DataChannel::FavouritesUpdate, |s| {
+        &s.transit_data.favourite_stops
     });
     let mut departures = radio.slice_mut(DataChannel::DeparturesUpdate, |s| {
         &mut s.transit_data.departures
@@ -28,19 +42,14 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
                     continue;
                 }
 
-                if stops_radius.read().is_empty() {
+                let siri_ids = siri_ids(&stops_radius.read(), &favourite_stops.read());
+                if siri_ids.is_empty() {
                     // Stops are still downloading/parsing. Back off rather than
                     // re-checking every 10ms, which pegged the UI executor at
                     // ~100 wake-ups per second for the whole startup window.
                     next_update += Duration::from_millis(500);
                     continue;
                 }
-
-                let siri_ids = stops_radius
-                    .read()
-                    .iter()
-                    .map(|e| e.siri_id.clone())
-                    .collect::<Vec<_>>();
 
                 let stop_count = siri_ids.len();
                 let started = std::time::Instant::now();
@@ -83,4 +92,25 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stop(id: &str, siri_id: &str) -> StopRadius {
+        StopRadius {
+            stop_id: id.to_string(),
+            siri_id: siri_id.to_string(),
+            name: String::new(),
+            distance: None,
+        }
+    }
+
+    #[test]
+    fn live_departures_cover_nearby_and_favourite_stops_once() {
+        let nearby = [stop("10001-1", "1001"), stop("10002-1", "1003")];
+        let favourites = [stop("10011-1", "1011"), stop("10001-1", "1001")];
+        assert_eq!(siri_ids(&nearby, &favourites), ["1001", "1003", "1011"]);
+    }
 }

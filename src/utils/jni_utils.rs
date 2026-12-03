@@ -103,6 +103,29 @@ pub fn get_cache_dir_android() -> Result<PathBuf, Box<dyn std::error::Error>> {
     })
 }
 
+/// The app's private files directory, which Android keeps when it clears
+/// caches.
+pub fn get_files_dir_android() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(
+            env,
+            context,
+            "dev.drigster.taskupeatus.AndroidStorageHelper",
+        )?;
+        let path = env
+            .call_static_method(
+                &class,
+                jni_str!("getFilesDir"),
+                jni_sig!("(Landroid/content/Context;)Ljava/lang/String;"),
+                &[JValue::Object(context)],
+            )?
+            .l()?;
+        let path = env.cast_local::<JString>(path)?;
+        let path: String = path.mutf8_chars(env)?.into();
+        Ok(PathBuf::from(path))
+    })
+}
+
 pub fn get_bar_sizes() -> Result<(f32, f32, f32, f32), Box<dyn std::error::Error>> {
     with_android_env(|env, context| {
         let class = load_app_class(env, context, "dev.drigster.taskupeatus.AndroidUiHelper")?;

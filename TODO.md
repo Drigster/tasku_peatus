@@ -26,7 +26,7 @@ questions before building it.
 - [ ] **Trip view after the terminus:** many buses continue in the opposite direction
   instead of going to the depot. Needs testing in the field; most likely needs a
   hardcoded list of stops where buses continue. See `docs/planned-features.md`.
-- [ ] **Favourites.** The star in the stop header (`StopComponent`) isn't wired up.
+- [x] **Favourites.** Star a stop; the Favourites tab in the bottom bar shows them.
 - [ ] **Stop search.**
 
 ## Checks

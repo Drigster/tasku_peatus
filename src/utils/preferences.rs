@@ -89,3 +89,31 @@ static APP_CACHE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
 pub fn app_cache_dir() -> &'static PathBuf {
     &APP_CACHE_DIR
 }
+
+/// Where the app keeps what the user made, like favourites: unlike the cache,
+/// Android and cleanup tools leave it alone.
+fn get_data_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    #[cfg(not(target_os = "android"))]
+    {
+        dirs::data_dir().ok_or_else(|| "no data directory".into())
+    }
+    #[cfg(target_os = "android")]
+    {
+        crate::utils::jni_utils::get_files_dir_android()
+    }
+}
+
+/// The app's data directory, resolved and created once.
+static APP_DATA_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+    let data_dir = get_data_dir()
+        .expect("Could not resolve data directory")
+        .join(crate::launch_config::APP_DIR_NAME);
+    if !data_dir.exists() {
+        std::fs::create_dir_all(&data_dir).expect("Could not create data directory");
+    }
+    data_dir
+});
+
+pub fn app_data_dir() -> &'static PathBuf {
+    &APP_DATA_DIR
+}
