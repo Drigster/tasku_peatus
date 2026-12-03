@@ -162,6 +162,7 @@ impl Component for TripStops {
         use_hook(move || {
             let Some(trip) = trip else { return };
             spawn(async move {
+                let started = std::time::Instant::now();
                 let loaded = blocking::unblock(move || -> Result<_, LoadError> {
                     let conn = db::open_reader(&db::path())?;
                     Ok(db::trip_stops(&conn, trip.trip_id)?)
@@ -171,6 +172,13 @@ impl Component for TripStops {
                     log::error!("Error loading trip {}: {e}", trip.trip_id);
                 }
                 if let Ok(loaded) = &loaded {
+                    log::info!(
+                        "Loaded trip {}: {} stops, the user's is number {}, in {} ms",
+                        trip.trip_id,
+                        loaded.len(),
+                        trip.seq + 1,
+                        started.elapsed().as_millis()
+                    );
                     let lines = trip_lines(loaded, trip, "", None);
                     let top = first_visible(&lines) as f32 * LINE_HEIGHT;
                     scroll_controller.scroll_to_y(-(top as i32));

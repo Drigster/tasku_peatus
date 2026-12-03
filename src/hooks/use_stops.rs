@@ -121,6 +121,14 @@ impl NearbyState {
         if !new_timetables.is_empty() || self.timetables.peek().day != clock.today {
             let mut timetables = self.timetables.write();
             if timetables.day != clock.today {
+                if timetables.day != 0 {
+                    log::info!(
+                        "Service day changed from day {} to {} (weekday {})",
+                        timetables.day,
+                        clock.today,
+                        clock.weekday
+                    );
+                }
                 timetables.day = clock.today;
                 timetables.stops.clear();
             }
@@ -130,6 +138,26 @@ impl NearbyState {
                     .retain(|stop_id, _| nearby.iter().any(|stop| &stop.stop_id == stop_id));
             }
             timetables.stops.extend(new_timetables);
+        }
+        // Logged when the set of stops changes, not on every distance change.
+        let ids = |stops: &[StopRadius]| -> Vec<String> {
+            let mut ids: Vec<String> = stops.iter().map(|stop| stop.stop_id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        if ids(&self.stops_radius.peek()) != ids(&nearby) {
+            let names: Vec<String> = nearby
+                .iter()
+                .map(|stop| format!("{} ({}, {} m)", stop.name, stop.stop_id, stop.distance))
+                .collect();
+            log::info!(
+                "Nearby stops: {}",
+                if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                }
+            );
         }
         self.stops_radius.set_if_modified(nearby);
     }
@@ -299,11 +327,26 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let mut state = state.clone();
         let ready = ready.clone();
         spawn(async move {
+            let started = std::time::Instant::now();
             let result = blocking::unblock(move || -> Result<_, LoadError> {
                 let conn = db::open_reader(&db::path())?;
                 Ok(look_up(&conn, current, clock, &loaded)?)
             })
             .await;
+            if let Ok(lookup) = &result
+                && !lookup.new_timetables.is_empty()
+            {
+                log::info!(
+                    "Loaded the timetables of {} stops ({} departures) in {} ms",
+                    lookup.new_timetables.len(),
+                    lookup
+                        .new_timetables
+                        .iter()
+                        .map(|(_, timetable)| timetable.len())
+                        .sum::<usize>(),
+                    started.elapsed().as_millis()
+                );
+            }
             if state.latest.load(Ordering::Relaxed) != lookup_id {
                 return;
             }

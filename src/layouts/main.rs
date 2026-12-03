@@ -1,4 +1,8 @@
-use freya::{prelude::*, router::Outlet};
+use freya::{
+    icons::lucide,
+    prelude::*,
+    router::{Outlet, RouterContext},
+};
 
 use crate::app::Route;
 
@@ -31,6 +35,8 @@ impl Component for AppLayout {
         let scale_factor: State<f32> = use_state(|| 2.625);
         let scale = *scale_factor.read();
 
+        let on_logs = RouterContext::get().current::<Route>() == Route::Logs;
+
         let (background_color, title_color) = {
             let theme = theme.read();
             (theme.colors.secondary, theme.colors.text_secondary)
@@ -49,21 +55,56 @@ impl Component for AppLayout {
                 rect()
                     .width(Size::Fill)
                     .height(Size::px(50.0))
-                    .center()
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
                     .shadow(
                         Shadow::new()
                             .y(4.0)
                             .blur(4.0)
                             .color(Color::BLACK.with_a(64)),
                     )
+                    // Back on the left of the logs page, the logs button on
+                    // the right of the timetable; the other side stays empty
+                    // so the title stays centred.
+                    .child(bar_button(
+                        on_logs.then(|| SvgViewer::new(lucide::arrow_left())),
+                        title_color,
+                        || {
+                            log::info!("Closed the logs page");
+                            RouterContext::get().go_back();
+                        },
+                    ))
                     .child(
-                        label()
-                            .font_size(20.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(title_color)
-                            .text("Timetable"),
-                    ),
+                        rect().width(Size::flex(1.0)).center().child(
+                            label()
+                                .font_size(20.0)
+                                .font_weight(FontWeight::MEDIUM)
+                                .color(title_color)
+                                .text(if on_logs { "Logs" } else { "Timetable" }),
+                        ),
+                    )
+                    .child(bar_button(
+                        (!on_logs).then(|| SvgViewer::new(lucide::scroll_text())),
+                        title_color,
+                        || RouterContext::get().push(Route::Logs),
+                    )),
             )
             .child(Outlet::<Route>::new())
+    }
+}
+
+/// A square button in the top bar, or an empty space of the same size.
+fn bar_button(icon: Option<SvgViewer>, color: Color, on_press: impl Fn() + 'static) -> Element {
+    let button = rect()
+        .width(Size::px(50.0))
+        .height(Size::px(50.0))
+        .padding(13.0);
+    match icon {
+        Some(icon) => button
+            .on_press(move |_| on_press())
+            .child(icon.color(color).width(Size::Fill).height(Size::Fill))
+            .into_element(),
+        None => button.into_element(),
     }
 }

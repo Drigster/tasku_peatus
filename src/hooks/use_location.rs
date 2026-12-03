@@ -27,6 +27,14 @@ pub fn use_location(radio: &Radio<Data, DataChannel>) {
                 None
             };
 
+            if *state.peek() != new_state {
+                match &new_state {
+                    Some(AppState::LocationDisabled) => log::info!("Waiting: location is off"),
+                    Some(AppState::WitingForLocation) => log::info!("Waiting for a location fix"),
+                    Some(AppState::LocationError(e)) => log::warn!("Location error: {e}"),
+                    None => log::info!("Location available"),
+                }
+            }
             state.set_if_modified(new_state);
         }
     });

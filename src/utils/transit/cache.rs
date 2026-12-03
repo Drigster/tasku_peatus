@@ -146,7 +146,14 @@ pub fn refresh(
         return Ok(Refreshed::Unchanged);
     }
 
+    let downloading = Instant::now();
+    log::info!("{name}: downloading a newer copy");
     let result = download(url, header).and_then(|body| {
+        log::info!(
+            "{name}: downloaded {} KiB in {} ms",
+            body.len() / 1024,
+            downloading.elapsed().as_millis()
+        );
         let started = Instant::now();
         import(&mut conn, body)?;
         log::info!("{name}: imported in {} ms", started.elapsed().as_millis());
