@@ -40,12 +40,30 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
                     .read()
                     .iter()
                     .map(|e| e.siri_id.clone())
-                    .collect();
+                    .collect::<Vec<_>>();
 
+                let stop_count = siri_ids.len();
+                let started = std::time::Instant::now();
                 let stops_departures = match get_departures(siri_ids).await {
-                    Ok(stops_departures) => stops_departures,
+                    Ok(stops_departures) => {
+                        let departure_count: usize = stops_departures
+                            .0
+                            .values()
+                            .flat_map(|routes| routes.values())
+                            .map(Vec::len)
+                            .sum();
+                        log::info!(
+                            "Live departures: {departure_count} at {stop_count} stops in {} ms, next refresh in {} s",
+                            started.elapsed().as_millis(),
+                            stops_departures.1
+                        );
+                        stops_departures
+                    }
                     Err(e) => {
-                        log::error!("Error getting departures: {e}");
+                        log::error!(
+                            "Error getting departures for {stop_count} stops after {} ms: {e}",
+                            started.elapsed().as_millis()
+                        );
                         (HashMap::new(), 30)
                     }
                 };

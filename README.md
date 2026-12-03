@@ -41,7 +41,10 @@ the top of that file for how to run it, and [`docs/benchmarks/`](docs/benchmarks
 results.
 
 Logging goes through the `log` crate: `env_logger` on desktop and Sailfish (set
-`RUST_LOG`), logcat under the `tasku_peatus` tag on Android.
+`RUST_LOG`), logcat under the `tasku_peatus` tag on Android. The app's own records
+from info up, and warnings and errors from its dependencies, also go to a log file per
+session in `logs/` in the cache directory; the last 5 sessions are kept. The logs page
+(the icon in the top bar) shows the current session's file.
 
 ### Features
 

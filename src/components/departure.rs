@@ -111,8 +111,10 @@ impl Component for DepartureComponent {
 
         // Tapping the row opens the trip of its next departure under it.
         let mut expanded = use_state(|| false);
+        // Starts closed. `Finish` would jump it open, mounting every row's
+        // drawer at startup, loading its trip, and animating it shut.
         let mut animation = use_animation(|conf| {
-            conf.on_creation(OnCreation::Finish);
+            conf.on_creation(OnCreation::Nothing);
             AnimNum::new(0., 100.).ease(Ease::InOut).time(200)
         });
         use_side_effect(move || {
@@ -125,6 +127,11 @@ impl Component for DepartureComponent {
             }
         });
         let open_percent = animation.read().value();
+
+        // For the log of what the user taps.
+        let route_label = format!("{:?}", self.route_type);
+        let destination = self.departure_times.destination_name.clone();
+        let trip_id = self.departure_times.trip.map(|trip| trip.trip_id);
 
         // The user's stop in the trip view shows what the row shows.
         let here_time = match countdown {
@@ -162,7 +169,18 @@ impl Component for DepartureComponent {
                             .background(primary)
                             .direction(Direction::Horizontal)
                             .content(Content::Flex)
-                            .on_press(move |_| expanded.toggle())
+                            .on_press(move |_| {
+                                expanded.toggle();
+                                log::info!(
+                                    "{} the trip of {} to {}{}",
+                                    if expanded() { "Opened" } else { "Closed" },
+                                    route_label,
+                                    destination,
+                                    trip_id
+                                        .map(|id| format!(" (trip {id})"))
+                                        .unwrap_or_default()
+                                );
+                            })
                             .child(
                                 rect()
                                     .height(Size::px(70.0))

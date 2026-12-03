@@ -8,7 +8,10 @@ use crate::{
     hooks::{use_departures, use_location, use_stops, use_ticker},
     launch_config::{Data, DataChannel},
 };
-use crate::{layouts::AppLayout, pages::Timetable};
+use crate::{
+    layouts::AppLayout,
+    pages::{Logs, Timetable},
+};
 
 fn custom_theme() -> Theme {
     let mut theme = dark_theme();
@@ -41,4 +44,6 @@ pub enum Route {
     #[layout(AppLayout)]
         #[route("/")]
         Timetable,
+        #[route("/logs")]
+        Logs,
 }

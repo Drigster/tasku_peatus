@@ -23,7 +23,8 @@ fn android_main(droid_app: AndroidApp) {
     use freya_winit::renderer::NativeEvent;
     use winit::{event_loop::EventLoop, platform::android::EventLoopBuilderExtAndroid};
 
-    android_logger::init_once(
+    // Logcat as before; the app's log file and logs page get info and up.
+    let logcat = android_logger::AndroidLogger::new(
         android_logger::Config::default()
             .with_tag("tasku_peatus")
             .with_max_level(log::LevelFilter::Debug)
@@ -33,6 +34,8 @@ fn android_main(droid_app: AndroidApp) {
                     .build(),
             ),
     );
+    crate::utils::log_file::init(Box::new(logcat), log::LevelFilter::Debug);
+    log::info!("App started, version {}", env!("CARGO_PKG_VERSION"));
 
     let event_loop = EventLoop::<NativeEvent>::with_user_event()
         .with_android_app(droid_app.clone())

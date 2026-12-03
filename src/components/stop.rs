@@ -114,6 +114,8 @@ impl Component for StopComponent {
             ServiceClock::now(),
         );
         log_first_rows(&rows);
+        let stop_name = self.stop.name.clone();
+        let stop_id = self.stop.stop_id.clone();
 
         rect()
             .width(Size::Fill)
@@ -138,6 +140,12 @@ impl Component for StopComponent {
                                     .direction(Direction::Horizontal)
                                     .on_press(move |_| {
                                         open.set(!open());
+                                        log::info!(
+                                            "{} stop {} ({})",
+                                            if open() { "Opened" } else { "Closed" },
+                                            stop_name,
+                                            stop_id
+                                        );
                                     })
                                     .child(
                                         rect()
