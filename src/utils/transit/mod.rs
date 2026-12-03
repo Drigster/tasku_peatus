@@ -17,6 +17,12 @@ pub struct TransitData {
     /// The user's favourite stops that the stops feed has, nearest first.
     pub favourite_stops: Vec<StopRadius>,
 
+    /// The expanded search results, wherever they are.
+    pub opened_stops: Vec<StopRadius>,
+
+    /// Every served stop, for search; loaded when the Search tab first opens.
+    pub search_index: Option<std::sync::Arc<crate::utils::search::SearchIndex>>,
+
     /// Timetables of the nearby stops, loaded from the database as stops come
     /// into range.
     pub timetables: StopTimetables,

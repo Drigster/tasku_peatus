@@ -296,6 +296,80 @@ pub fn stops_near(
     Ok(stops)
 }
 
+/// A served stop as search lists it, with the routes that stop there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchStop {
+    pub stop_id: String,
+    pub siri_id: String,
+    pub name: String,
+    /// Trams first, then trolleybuses, buses and the rest; by number within
+    /// each.
+    pub routes: Vec<RouteType>,
+}
+
+/// Every stop that a route serves, by name and id, for search. Blocking.
+pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT s.id, s.siri_id, s.name, v.transport, v.route_num
+         FROM stops s
+         JOIN variant_stops vs ON vs.stop_id = s.id
+         JOIN variants v ON v.id = vs.variant_id
+         WHERE trim(s.id) != ''
+         GROUP BY s.id, v.transport, v.route_num
+         ORDER BY s.id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut stops: Vec<SearchStop> = Vec::new();
+    let mut routes: Vec<(String, String)> = Vec::new();
+    let finish = |stop: &mut SearchStop, routes: &mut Vec<(String, String)>| {
+        routes.sort_by(|a, b| {
+            transport_order(&a.0)
+                .cmp(&transport_order(&b.0))
+                .then(a.0.cmp(&b.0))
+                .then(a.1.len().cmp(&b.1.len()))
+                .then(a.1.cmp(&b.1))
+        });
+        stop.routes = routes.drain(..).map(RouteType::from).collect();
+    };
+    for row in rows {
+        let (stop_id, siri_id, name, transport, route_num) = row?;
+        if stops.last().is_none_or(|stop| stop.stop_id != stop_id) {
+            if let Some(stop) = stops.last_mut() {
+                finish(stop, &mut routes);
+            }
+            stops.push(SearchStop {
+                stop_id,
+                siri_id,
+                name,
+                routes: Vec::new(),
+            });
+        }
+        routes.push((transport, route_num));
+    }
+    if let Some(stop) = stops.last_mut() {
+        finish(stop, &mut routes);
+    }
+    Ok(stops)
+}
+
+fn transport_order(transport: &str) -> u8 {
+    match transport {
+        "tram" => 0,
+        "trol" => 1,
+        "bus" => 2,
+        "nightbus" => 3,
+        _ => 4,
+    }
+}
+
 /// The stops in `ids` that the stops feed has, wherever they are: the
 /// favourites. With a `location` (lat, lon) they get their distance and come
 /// nearest first; without one, by name.
@@ -473,6 +547,22 @@ mod tests {
     fn nothing_near_a_point_far_from_every_stop() {
         let conn = test_fixtures::db();
         assert!(stops_near(&conn, 58.0, 26.0, 150.0).unwrap().is_empty());
+    }
+
+    // --- search -----------------------------------------------------------
+
+    #[test]
+    fn search_lists_served_stops_with_their_routes() {
+        let conn = test_fixtures::db();
+        let stops = search_stops(&conn).unwrap();
+        let viru = stops.iter().find(|stop| stop.stop_id == "10001-1").unwrap();
+        assert_eq!(viru.name, "Viru");
+        assert_eq!(viru.siri_id, "1001");
+        assert_eq!(viru.routes.first(), Some(&RouteType::Tram("T1".to_string())));
+        assert!(viru.routes.contains(&RouteType::Trol("3".to_string())));
+        assert!(viru.routes.contains(&RouteType::Bus("5".to_string())));
+        // Unserved and unparsable stops aren't searchable.
+        assert!(!stops.iter().any(|stop| stop.name == "Tühi peatus" || stop.name == "Vigane"));
     }
 
     // --- favourites -------------------------------------------------------

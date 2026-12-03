@@ -27,7 +27,7 @@ questions before building it.
   instead of going to the depot. Needs testing in the field; most likely needs a
   hardcoded list of stops where buses continue. See `docs/planned-features.md`.
 - [x] **Favourites.** Star a stop; the Favourites tab in the bottom bar shows them.
-- [ ] **Stop search.**
+- [x] **Stop search.** A Search tab finds any served stop by name, stop id or SIRI id.
 
 ## Checks
 

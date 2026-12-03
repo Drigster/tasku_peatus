@@ -205,25 +205,7 @@ impl Component for DepartureComponent {
                                             .spacing(4.0)
                                             .direction(Direction::Horizontal)
                                             .cross_align(Alignment::Center)
-                                            .child(
-                                                rect()
-                                                    .width(Size::px(35.0))
-                                                    .height(Size::px(20.0))
-                                                    .center()
-                                                    .background(transport_color)
-                                                    .corner_radius(8.0)
-                                                    .child(
-                                                        label()
-                                                            .color(text_primary)
-                                                            .font_size(13.0)
-                                                            .font_weight(FontWeight::BLACK)
-                                                            .text(
-                                                                self.route_type
-                                                                    .get_route()
-                                                                    .to_string(),
-                                                            ),
-                                                    ),
-                                            )
+                                            .child(route_badge(&self.route_type, text_primary))
                                             .child(
                                                 label()
                                                     .font_size(20.0)
@@ -326,6 +308,26 @@ impl Component for DepartureComponent {
                 delay_minutes: self.departure_times.delay_minutes,
             }))
     }
+}
+
+/// A route's number on its transport colour, as the rows and search results
+/// show it.
+pub fn route_badge(route_type: &RouteType, text_color: Color) -> Element {
+    let (_, transport_color) = route_type.get_transport_icon_and_color();
+    rect()
+        .width(Size::px(35.0))
+        .height(Size::px(20.0))
+        .center()
+        .background(transport_color)
+        .corner_radius(8.0)
+        .child(
+            label()
+                .color(text_color)
+                .font_size(13.0)
+                .font_weight(FontWeight::BLACK)
+                .text(route_type.get_route().to_string()),
+        )
+        .into_element()
 }
 
 #[cfg(test)]

@@ -8,6 +8,9 @@ All notable changes to Tasku Peatus. The format follows
 
 ### Added
 
+- **Stop search:** a Search tab finds any stop that a route serves by name, stop id or
+  SIRI id as you type, case- and accent-insensitive and forgiving typos. Each result shows
+  the routes that stop there. Tapping one shows its departures, which load only then.
 - **Favourites:** star a stop to save it. A Favourites tab in a new bottom bar shows the
   saved stops with live departures wherever you are, nearest first. They're kept in the
   app's data directory, so clearing the cache doesn't lose them.

@@ -1,6 +1,6 @@
 # Planned features
 
-The trip view and favourites are built; search isn't yet. Each section lists what has been decided, what's still open,
+The trip view, favourites and search are built. Each section lists what has been decided, what's still open,
 and the expected results on the test network in [`testdata/`](../testdata/README.md),
 ready to become tests.
 
@@ -107,29 +107,47 @@ Built.
 
 ## Stop search
 
+Built.
+
 ### Decided
 
-- Wanted. Search stop names in memory, since the stops are already loaded.
-- Case-insensitive and accent-insensitive: store a lowercased, accent-free copy of each
-  name once at load time.
+- **Where:** a third tab, Search, in the bottom bar.
+- **What it searches:** stop names, stop ids (`10401-1`) and SIRI ids (`1218`). Only stops
+  that a route serves, as on Nearby. The two platforms of a stop are separate results,
+  because they have different departures.
+- **Matching:**
+  - case- and accent-insensitive;
+  - names forgive typos: none up to 3 letters, 1 for 4–6 letters, 2 for 7 or more
+    (Damerau–Levenshtein against the name from each word start, so a swap is one);
+  - ids match exactly, anywhere in the id.
+- **Ranking:**
+  1. a word start in the name, or an id prefix;
+  2. a match anywhere in the name or id;
+  3. a typo match, fewest typos first.
 
-### Open questions
-
-1. Should stops that no route serves (like `Tühi peatus` in the test data) be
-   searchable, or hidden as in the nearby list?
-2. Should the opposite platforms of one stop (Viru 10001-1 and 10001-2) show as one
-   result or two?
-3. Search route numbers and destinations too, or only stop names?
-4. Match only the start of a word, or anywhere in the name?
+  Alphabetical within each group, at most 50 results.
+- **Results:** a row per stop with its id and the routes that stop there (from the
+  timetable database), plus the favourite star. Tapping a result opens the same departure
+  rows as a stop card below it. Its timetable and live departures load only while it is
+  open.
+- **State:** the query and the opened results survive tab switches.
+- **Index:** read from the database once, the first time the Search tab opens after the
+  timetables are ready. On the real feeds, 1,122 stops index in 3.5 ms and a search takes
+  at most 0.54 ms (`bench_speed`, steps 5 and 6).
 
 ### Expected results on the test network
 
-| Query | Expected |
+Covered by tests in `src/utils/search.rs`.
+
+| Query | Result |
 |---|---|
-| `viru` | Viru (10001-1, 10001-2, depending on question 2) |
+| `viru` | Viru 10001-1, Viru 10001-2 |
 | `VIRU` | Same as `viru` |
-| `tuhi` | Tühi peatus, if unserved stops are searchable |
-| `parnu` | Pärnu mnt depoo |
-| `ringi` | Ringi, Ringi lõpp |
+| `parnu`, `mnt` | Pärnu mnt depoo |
+| `ringi` | Ringi, then Ringi lõpp |
+| `kadriog`, `kadirorg` | Kadriorg (one typo) |
+| `ka` | Kadriorg, Kaubamaja (no typos allowed in short queries) |
+| `10011`, `1011` | Kadriorg, by stop id and by SIRI id |
+| `tuhi` | Nothing: no route serves Tühi peatus |
 | `vigane` | Nothing: that row has a bad latitude and isn't parsed |
-| (empty) | No results, or everything (to decide) |
+| (empty) | Nothing; the page shows a hint instead |

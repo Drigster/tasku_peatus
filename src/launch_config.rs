@@ -98,6 +98,11 @@ pub struct Data {
     /// Favourite stop ids, in the order they were added.
     pub favourites: Vec<String>,
 
+    /// What is typed in the search box, kept across tab switches.
+    pub search_query: String,
+    /// The ids of the expanded search results, whose departures are loaded.
+    pub opened_stops: Vec<String>,
+
     pub state: Option<AppState>,
 
     /// Why the timetables could not be loaded, while they are being retried.
@@ -126,6 +131,7 @@ pub enum DataChannel {
     LocationUpdate,
     LocationEnabledUpdate,
     FavouritesUpdate,
+    SearchUpdate,
     ErrorStateUpdate,
     TimetablesUpdate,
     StateUpdate,
