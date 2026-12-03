@@ -11,10 +11,9 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     components::{DepartureComponent, DepartureTimes, ScheduledTime, format_time},
     launch_config::DataChannel,
-    utils::transit::parsers::{
-        departures::Departure,
-        routes::{DEPOT_DESTINATION_KEY, RouteType},
-        stops::Stop,
+    utils::transit::{
+        db::TimetableEntry,
+        parsers::{departures::Departure, routes::RouteType, stops::StopRadius},
     },
 };
 
@@ -35,13 +34,12 @@ struct Upcoming<'a> {
 
 #[derive(Clone, PartialEq)]
 pub struct StopComponent {
-    pub stop_id: String,
-    pub distance: u64,
+    pub stop: StopRadius,
 }
 
 impl StopComponent {
-    pub fn new(stop_id: String, distance: u64) -> Self {
-        Self { stop_id, distance }
+    pub fn new(stop: StopRadius) -> Self {
+        Self { stop }
     }
 }
 
@@ -50,7 +48,7 @@ impl Component for StopComponent {
     /// stop id keeps each scope — and its expanded/collapsed state — attached to
     /// its stop instead of to a list position.
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&self.stop_id)
+        DiffKey::from(&self.stop.stop_id)
     }
 
     fn render(&self) -> impl IntoElement {
@@ -58,9 +56,12 @@ impl Component for StopComponent {
         // per scope and panic if the sequence differs between runs, so a render
         // that bailed out early used to be a latent crash.
         let theme = use_theme();
-        let radio = use_radio(DataChannel::StopsUpdate);
+        let radio = use_radio(DataChannel::TimetablesUpdate);
         let departures_slice = radio.slice(DataChannel::DeparturesUpdate, |s| {
             &s.transit_data.departures
+        });
+        let depot_destinations = radio.slice(DataChannel::StopsUpdate, |s| {
+            &s.transit_data.depot_destinations
         });
         let mut open = use_state(|| true);
         let mut animation = use_animation(|conf| {
@@ -91,17 +92,21 @@ impl Component for StopComponent {
             (theme.colors.primary, theme.colors.text_primary)
         };
 
+        // A stop whose timetable is still loading shows its live rows alone.
         let data = radio.read();
-        let stop_data = match data.transit_data.stops.get(&self.stop_id) {
-            Some(stop_data) => stop_data,
-            None => return rect().child(label().text("No stop data")),
-        };
+        let timetable = data
+            .transit_data
+            .timetables
+            .stops
+            .get(&self.stop.stop_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
 
         let departures = departures_slice.read();
         let rows = build_rows(
-            stop_data,
-            departures.get(&stop_data.siri_id),
-            &data.transit_data.depot_destinations,
+            timetable,
+            departures.get(&self.stop.siri_id),
+            &depot_destinations.read(),
             ServiceClock::now(),
         );
         log_first_rows(&rows);
@@ -161,7 +166,7 @@ impl Component for StopComponent {
                                                     .max_lines(1)
                                                     .text(format!(
                                                         "{} - {}m",
-                                                        stop_data.name, self.distance
+                                                        self.stop.name, self.stop.distance
                                                     )),
                                             ),
                                     ),
@@ -269,93 +274,93 @@ impl ServiceClock {
 }
 
 /// Builds a stop's departure rows: one per route, merging the timetable with
-/// the live feed, ordered by how soon each departs.
+/// the live feed, ordered by how soon each departs. `timetable` is the stop's
+/// timetable for the service day in `clock`, ordered by minute (see
+/// [`crate::utils::transit::db::stop_timetable`]).
 pub(crate) fn build_rows(
-    stop_data: &Stop,
+    timetable: &[TimetableEntry],
     stop_departures: Option<&HashMap<RouteType, Vec<Departure>>>,
     depot_destinations: &HashSet<String>,
     clock: ServiceClock,
 ) -> Vec<(RouteType, DepartureTimes)> {
-    let ServiceClock {
-        now_minutes,
-        weekday,
-        today,
-    } = clock;
+    let now_minutes = clock.now_minutes;
 
-    // A stop serves one row per route, but the feed defines a route once per
-    // variant and `convert_route` dedups on (route_type, destination_key) —
-    // so the same line can appear several times here, sometimes even with
-    // the same destination name. Group by route and merge the variants.
-    let mut grouped: Vec<(RouteType, Vec<Upcoming>)> = Vec::new();
-
-    for route in &stop_data.routes {
-        let mut upcoming: Vec<Upcoming> = Vec::new();
-        let live = stop_departures.and_then(|live| live.get(&route.route_type));
-
-        // A late departure has not left yet, but its timetabled minute is
-        // already in the past. Dropping it would leave the countdown — which
-        // is still ticking down to that very departure — with no scheduled
-        // time beside it, so the feed's earliest pending entry lowers the
-        // cutoff when it has fallen behind.
-        let earliest_live = live.and_then(|departures| {
-            departures
-                .iter()
-                .map(|departure| u32::from(departure.scheduled_time))
-                .min()
-        });
-        let cutoff = match earliest_live {
+    // A late departure has not left yet, but its timetabled minute is already
+    // in the past. Dropping it would leave the countdown — which is still
+    // ticking down to that very departure — with no scheduled time beside it,
+    // so a route's earliest pending entry in the feed lowers its cutoff when
+    // it has fallen behind.
+    let cutoff = |route_type: &RouteType| {
+        let earliest_live = stop_departures
+            .and_then(|live| live.get(route_type))
+            .and_then(|departures| {
+                departures
+                    .iter()
+                    .map(|departure| u32::from(departure.scheduled_time))
+                    .min()
+            });
+        match earliest_live {
             Some(earliest) if earliest <= now_minutes => earliest.saturating_sub(1),
             _ => now_minutes,
-        };
-
-        // Holidays and similar dates swap in another weekday's timetable,
-        // or take the route out of service altogether.
-        let route_weekday_today = route.effective_weekday(today, weekday);
-
-        for (route_weekday, times) in route.weekdays_times.iter() {
-            if !route_weekday_today.is_some_and(|day| route_weekday.is_nth_day(day)) {
-                continue;
-            }
-
-            // `convert_route` leaves each bucket sorted by time, so skip the
-            // past in O(log n) and keep only what is actually displayed
-            // rather than collecting every remaining departure of the day.
-            let start = times.partition_point(|time| time.times <= cutoff);
-
-            upcoming.extend(
-                times[start..]
-                    .iter()
-                    .filter(|time| {
-                        // Past minutes survive only while the feed still
-                        // lists them, so a merely-missed departure stays out.
-                        (time.times > now_minutes
-                            || live.is_some_and(|departures| {
-                                departures.iter().any(|departure| {
-                                    u32::from(departure.scheduled_time) == time.times
-                                })
-                            }))
-                            && time.valid_from <= today
-                            && (time.valid_to == 0 || time.valid_to >= today)
-                    })
-                    .map(|time| Upcoming {
-                        minutes: time.times,
-                        destination_name: route.destination_name.as_str(),
-                        to_depot: route.destination_key == DEPOT_DESTINATION_KEY,
-                    })
-                    .take(DISPLAYED_SCHEDULED_TIMES),
-            );
         }
+    };
 
-        match grouped
-            .iter_mut()
-            .find(|(known, _)| known == &route.route_type)
+    // No route's cutoff is later than now or earlier than the earliest live
+    // departure, so skip everything before that in O(log n).
+    let earliest_cutoff = stop_departures
+        .into_iter()
+        .flat_map(|live| live.keys())
+        .map(cutoff)
+        .fold(now_minutes, u32::min);
+    let start = timetable.partition_point(|entry| entry.minute <= earliest_cutoff);
+
+    // One row per route: every variant of a line is merged, so the same line
+    // can contribute times with several destinations.
+    let mut grouped: Vec<(RouteType, u32, Vec<Upcoming>)> = Vec::new();
+
+    for entry in &timetable[start..] {
+        let index = match grouped
+            .iter()
+            .position(|(known, _, _)| known == &entry.route_type)
         {
-            Some((_, merged)) => merged.extend(upcoming),
-            None => grouped.push((route.route_type.clone(), upcoming)),
+            Some(index) => index,
+            None => {
+                grouped.push((entry.route_type.clone(), cutoff(&entry.route_type), Vec::new()));
+                grouped.len() - 1
+            }
+        };
+        let (route_type, route_cutoff, upcoming) = &mut grouped[index];
+
+        // The timetable is ordered by minute, so the first few kept are the
+        // earliest.
+        if entry.minute <= *route_cutoff || upcoming.len() >= DISPLAYED_SCHEDULED_TIMES {
+            continue;
         }
+        // Past minutes survive only while the feed still lists them, so a
+        // merely-missed departure stays out.
+        let listed_live = stop_departures
+            .and_then(|live| live.get(route_type))
+            .is_some_and(|departures| {
+                departures
+                    .iter()
+                    .any(|departure| u32::from(departure.scheduled_time) == entry.minute)
+            });
+        if entry.minute <= now_minutes && !listed_live {
+            continue;
+        }
+
+        upcoming.push(Upcoming {
+            minutes: entry.minute,
+            destination_name: entry.destination_name.as_str(),
+            to_depot: entry.to_depot,
+        });
     }
 
-    let mut rows: Vec<(RouteType, DepartureTimes)> = Vec::with_capacity(grouped.len());
+    let grouped = grouped
+        .into_iter()
+        .map(|(route_type, _, upcoming)| (route_type, upcoming));
+
+    let mut rows: Vec<(RouteType, DepartureTimes)> = Vec::new();
 
     for (route_type, mut upcoming) in grouped {
         let live = stop_departures.and_then(|live| live.get(&route_type));
@@ -515,7 +520,10 @@ mod tests {
         test_fixtures::{
             self, HOLIDAY_GROUP_1, HOLIDAY_GROUPS_1_AND_2, SATURDAY, WEDNESDAY, clock,
         },
-        utils::transit::parsers::departures::{Departures, parse_departures},
+        utils::transit::{
+            db,
+            parsers::departures::{Departures, parse_departures},
+        },
     };
 
     fn bus(number: &str) -> RouteType {
@@ -534,12 +542,17 @@ mod tests {
         live: &Departures,
         clock: ServiceClock,
     ) -> Vec<(RouteType, DepartureTimes)> {
-        let data = test_fixtures::transit_data();
-        let stop = &data.stops[stop_id];
+        let conn = test_fixtures::db();
+        let siri_id: String = conn
+            .query_row("SELECT siri_id FROM stops WHERE id = ?1", [stop_id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let timetable = db::stop_timetable(&conn, stop_id, clock.today, clock.weekday).unwrap();
         build_rows(
-            stop,
-            live.get(&stop.siri_id),
-            &data.depot_destinations,
+            &timetable,
+            live.get(&siri_id),
+            &db::depot_destinations(&conn).unwrap(),
             clock,
         )
     }

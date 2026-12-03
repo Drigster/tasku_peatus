@@ -46,16 +46,12 @@ impl Component for Timetable {
                     }))
                     .into_element()
             } else {
-                // Clone only the stop id each component needs, rather than the
-                // whole `Vec<StopRadius>` (which would also copy every siri_id).
                 let stops: Vec<StopComponent> = radio
                     .read()
                     .transit_data
                     .stops_radius
                     .iter()
-                    .map(|stop_radius| {
-                        StopComponent::new(stop_radius.stop_id.clone(), stop_radius.distance)
-                    })
+                    .map(|stop_radius| StopComponent::new(stop_radius.clone()))
                     .collect();
 
                 ScrollView::new()

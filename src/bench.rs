@@ -204,13 +204,21 @@ fn bench_speed() {
                 &format!("4. rows at {name}, {clock_name} ({count} rows)"),
                 &timing,
             );
+            if let Some(timing) = imp::rows_rendered(&data, &nearby, clock) {
+                report(&format!("   4b. later renders, {name}, {clock_name}"), &timing);
+            }
         }
     }
     let dump_path = snapshot_dir().join(format!("rows-{}.txt", imp::TAG));
     fs::write(&dump_path, dump).unwrap();
     println!("   rows written to {}", dump_path.display());
 
-    let _ = fs::remove_dir_all(&dir);
+    // TASKU_BENCH_KEEP=1 leaves the cache in place to inspect it.
+    if std::env::var_os("TASKU_BENCH_KEEP").is_some() {
+        println!("   cache kept in {}", dir.display());
+    } else {
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -239,63 +247,87 @@ fn bench_memory() {
 /// The code paths being measured. Each implementation of the data layer
 /// provides the same four functions.
 mod imp {
-    use std::{
-        collections::{HashMap, HashSet},
-        fs,
-        path::Path,
-    };
+    use std::{collections::HashSet, path::Path};
 
-    use revision::{from_slice, to_vec};
+    use rusqlite::Connection;
 
     use crate::{
         components::{DepartureTimes, ServiceClock, build_rows},
         utils::transit::{
-            attach_routes, collect_depot_destinations,
+            cache::open_db,
+            db,
             parsers::{
-                routes::{RouteType, Routes, routes_from_feed},
-                stops::{Stop, StopRadius, get_stops_in_radius, parse_stops},
+                routes::{RouteType, import_routes},
+                stops::{StopRadius, import_stops},
             },
         },
     };
 
-    pub const NAME: &str = "revision files, per-stop time lists";
-    pub const TAG: &str = "revision";
+    pub const NAME: &str = "SQLite, trip-based";
+    pub const TAG: &str = "sqlite";
 
     pub struct Loaded {
-        stops: HashMap<String, Stop>,
+        conn: Connection,
         depot_destinations: HashSet<String>,
     }
 
-    /// What `cache::load` does after a download: parse and write the cache.
+    fn db_path(dir: &Path) -> std::path::PathBuf {
+        dir.join("timetables.sqlite")
+    }
+
+    /// What `cache::refresh` does after a download: parse and import.
     pub fn import(stops_txt: &str, routes_txt: &str, dir: &Path) {
-        let stops = parse_stops(stops_txt.to_string());
-        let routes = routes_from_feed(routes_txt.to_string());
-        fs::write(dir.join("stops.dat"), to_vec(&stops).unwrap()).unwrap();
-        fs::write(dir.join("routes.dat"), to_vec(&routes).unwrap()).unwrap();
+        let mut conn = open_db(&db_path(dir)).unwrap();
+        import_stops(&mut conn, stops_txt.to_string()).unwrap();
+        import_routes(&mut conn, routes_txt.to_string()).unwrap();
     }
 
     /// What `use_stops` does before the first nearby-stop lookup.
     pub fn start(dir: &Path) -> Loaded {
-        let mut stops: HashMap<String, Stop> =
-            from_slice(&fs::read(dir.join("stops.dat")).unwrap()).unwrap();
-        let routes: Routes = from_slice(&fs::read(dir.join("routes.dat")).unwrap()).unwrap();
-        attach_routes(&mut stops, routes);
-        let depot_destinations = collect_depot_destinations(&stops);
+        let conn = open_db(&db_path(dir)).unwrap();
+        let depot_destinations = db::depot_destinations(&conn).unwrap();
         Loaded {
-            stops,
+            conn,
             depot_destinations,
         }
     }
 
     pub fn nearby(data: &Loaded, lat: f64, lon: f64) -> Vec<StopRadius> {
-        get_stops_in_radius(&data.stops, lat, lon, super::RADIUS_METERS)
+        db::stops_near(&data.conn, lat, lon, super::RADIUS_METERS).unwrap()
     }
 
+    /// Loading a stop's timetable, as when it comes into range, and building
+    /// its rows. Later renders only build, see `rows_cached`.
     pub fn rows(
         data: &Loaded,
         stop_id: &str,
         clock: ServiceClock,
     ) -> Vec<(RouteType, DepartureTimes)> {
-        build_rows(&data.stops[stop_id], None, &data.depot_destinations, clock)
+        let timetable =
+            db::stop_timetable(&data.conn, stop_id, clock.today, clock.weekday).unwrap();
+        build_rows(&timetable, None, &data.depot_destinations, clock)
+    }
+
+    /// Building the rows of every nearby stop from timetables already in
+    /// memory: what each render does once the stops are loaded.
+    pub fn rows_rendered(
+        data: &Loaded,
+        nearby: &[StopRadius],
+        clock: ServiceClock,
+    ) -> Option<super::Timing> {
+        let timetables: Vec<_> = nearby
+            .iter()
+            .map(|stop| {
+                db::stop_timetable(&data.conn, &stop.stop_id, clock.today, clock.weekday).unwrap()
+            })
+            .collect();
+        Some(super::measure(200, || {
+            timetables
+                .iter()
+                .map(|timetable| {
+                    build_rows(timetable, None, &data.depot_destinations, clock).len()
+                })
+                .sum::<usize>()
+        }))
     }
 }

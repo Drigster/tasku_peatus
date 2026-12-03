@@ -1,94 +1,56 @@
-use geo::{Distance, Haversine, Point};
-use revision::revisioned;
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf};
 
 use crate::utils::{
-    preferences::app_cache_dir,
     text_utils::parse_csv_line,
     transit::{
         cache::{self, LoadError},
-        parsers::routes::Route,
+        db::{self, Feed},
     },
 };
 
 static STOPS_URL: &str = "https://transport.tallinn.ee/data/stops.txt";
 
-#[revisioned(revision = 2)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Stop {
     pub stop_id: String,
     pub siri_id: String,
     pub lat: f64,
     pub lon: f64,
-    pub stops: Vec<String>,
     pub name: String,
-    pub routes: Vec<Route>,
 }
 
+/// A served stop near the user, as the timetable page lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StopRadius {
     pub stop_id: String,
     pub siri_id: String,
+    pub name: String,
     pub distance: u64,
 }
 
-/// Loads the stops from the server, or the cache when it is up to date or the
-/// server cannot be reached. See [`cache::load`].
-pub async fn get_stops() -> Result<HashMap<String, Stop>, LoadError> {
-    blocking::unblock(|| {
-        cache::load(
-            "stops",
-            STOPS_URL,
-            "ID;SiriID;",
-            &get_stops_file_path(),
-            &get_stops_last_modified_file_path(),
-            parse_stops,
-        )
+/// Brings the stops in the database at `db_path` up to date with the server.
+/// See [`cache::refresh`].
+pub async fn refresh_stops(db_path: PathBuf) -> Result<(), LoadError> {
+    blocking::unblock(move || {
+        cache::refresh(Feed::Stops, STOPS_URL, "ID;SiriID;", &db_path, import_stops)
     })
     .await
 }
 
-pub fn get_stops_in_radius(
-    stops: &HashMap<String, Stop>,
-    center_lat: f64,
-    center_lon: f64,
-    radius_meters: f64,
-) -> Vec<StopRadius> {
-    let mut stops_radius: Vec<StopRadius> = Vec::new();
-
-    // Loop-invariant, and `meters_to_degrees_lon` costs a cos() per call.
-    let lat_delta = meters_to_degrees_lat(radius_meters + 5.0);
-    let lon_delta = meters_to_degrees_lon(radius_meters + 5.0, center_lat);
-    let center = Point::new(center_lon, center_lat);
-
-    for stop in stops.values() {
-        // stops.txt lists every stop ever defined, including temporary and
-        // retired ones; about two thirds appear in no route, so they'd only
-        // show "No departures".
-        if stop.stop_id.trim().is_empty() || stop.routes.is_empty() {
-            continue;
-        };
-
-        if (stop.lat - center_lat).abs() <= lat_delta && (stop.lon - center_lon).abs() <= lon_delta
-        {
-            let distance = Haversine.distance(center, Point::new(stop.lon, stop.lat));
-
-            if distance > radius_meters {
-                continue;
-            }
-
-            stops_radius.push(StopRadius {
-                stop_id: stop.stop_id.clone(),
-                siri_id: stop.siri_id.clone(),
-                distance: distance as u64,
-            });
+/// Parses a `stops.txt` body and replaces the stops in the database with it.
+pub(crate) fn import_stops(conn: &mut Connection, body: String) -> Result<(), LoadError> {
+    let stops = parse_stops(body);
+    db::replace_feed(conn, Feed::Stops, |tx| {
+        let mut insert =
+            tx.prepare("INSERT INTO stops (id, siri_id, name, lat, lon) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        for stop in stops.values() {
+            insert.execute(params![stop.stop_id, stop.siri_id, stop.name, stop.lat, stop.lon])?;
         }
-    }
-
-    stops_radius.sort_by_key(|stop| stop.distance);
-
-    stops_radius
+        Ok(())
+    })?;
+    Ok(())
 }
 
 pub fn parse_stops(data: String) -> HashMap<String, Stop> {
@@ -159,9 +121,7 @@ pub fn parse_stops(data: String) -> HashMap<String, Stop> {
                 siri_id,
                 lat,
                 lon,
-                stops: vec![],
                 name,
-                routes: vec![],
             },
         );
     }
@@ -169,30 +129,11 @@ pub fn parse_stops(data: String) -> HashMap<String, Stop> {
     stops
 }
 
-pub fn get_stops_file_path() -> PathBuf {
-    app_cache_dir().join("stops.dat")
-}
-
-pub fn get_stops_last_modified_file_path() -> PathBuf {
-    app_cache_dir().join("stops_last_modified.dat")
-}
-
-fn meters_to_degrees_lat(meters: f64) -> f64 {
-    meters / 111_320.0
-}
-
-/// Convert meters to degrees of longitude at a given latitude
-fn meters_to_degrees_lon(meters: f64, latitude_deg: f64) -> f64 {
-    let lat_rad = latitude_deg.to_radians();
-    meters / (111_320.0 * lat_rad.cos())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revision::{from_slice, to_vec};
 
-    use crate::test_fixtures::{self, CENTER};
+    use crate::test_fixtures;
 
     #[test]
     fn stops_parse_with_coordinates_and_carried_over_names() {
@@ -202,7 +143,6 @@ mod tests {
         assert_eq!(viru.siri_id, "1001");
         assert_eq!(viru.name, "Viru");
         assert_eq!((viru.lat, viru.lon), (59.437, 24.7536));
-        assert!(viru.routes.is_empty(), "routes are attached separately");
 
         // The opposite platform leaves its name empty and inherits it.
         let opposite = &stops["10001-2"];
@@ -224,40 +164,12 @@ mod tests {
     }
 
     #[test]
-    fn stops_in_radius_are_served_ones_nearest_first() {
-        let data = test_fixtures::transit_data();
-        let found = get_stops_in_radius(&data.stops, CENTER.0, CENTER.1, 150.0);
-
-        let ids: Vec<&str> = found.iter().map(|stop| stop.stop_id.as_str()).collect();
-        // 10003-1 (28 m) and area aK1 (111 m) are close but have no routes;
-        // 10004-1 is 300 m away.
-        assert_eq!(ids, ["10001-1", "10001-2", "10002-1"]);
-
-        let distances: Vec<u64> = found.iter().map(|stop| stop.distance).collect();
-        assert_eq!(distances[0], 0);
-        assert!((43..=46).contains(&distances[1]), "{distances:?}");
-        assert!((110..=113).contains(&distances[2]), "{distances:?}");
-        assert_eq!(found[2].siri_id, "1003");
-    }
-
-    #[test]
-    fn a_wider_radius_reaches_further_stops() {
-        let data = test_fixtures::transit_data();
-        let found = get_stops_in_radius(&data.stops, CENTER.0, CENTER.1, 350.0);
-        assert_eq!(found.last().unwrap().stop_id, "10004-1");
-    }
-
-    #[test]
-    fn nothing_in_radius_far_from_every_stop() {
-        let data = test_fixtures::transit_data();
-        assert!(get_stops_in_radius(&data.stops, 58.0, 26.0, 150.0).is_empty());
-    }
-
-    #[test]
-    fn stops_survive_the_cache_round_trip() {
-        let stops = test_fixtures::transit_data().stops;
-        let bytes = to_vec(&stops).unwrap();
-        let decoded: HashMap<String, Stop> = from_slice(&bytes).unwrap();
-        assert_eq!(decoded, stops);
+    fn importing_again_replaces_the_stops() {
+        let mut conn = test_fixtures::db();
+        import_stops(&mut conn, test_fixtures::STOPS_TXT.to_string()).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM stops", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, test_fixtures::stops().len() as i64);
     }
 }

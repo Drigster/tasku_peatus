@@ -1,12 +1,10 @@
 use blocking::unblock;
 use chrono::Utc;
-use revision::revisioned;
 use serde::Serialize;
 use std::collections::HashMap;
 
 use crate::utils::{text_utils::parse_csv_line, transit::parsers::routes::RouteType};
 
-#[revisioned(revision = 1)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Departure {
     pub expected_time: u32,

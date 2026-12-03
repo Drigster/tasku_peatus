@@ -119,7 +119,7 @@ pub enum DataChannel {
     LocationUpdate,
     LocationEnabledUpdate,
     ErrorStateUpdate,
-    RoutesUpdate,
+    TimetablesUpdate,
     StateUpdate,
     TickUpdate,
 }
