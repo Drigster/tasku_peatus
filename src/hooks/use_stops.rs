@@ -3,7 +3,7 @@ use std::time::Duration;
 use freya::{prelude::*, radio::Radio};
 
 use crate::{
-    launch_config::{Data, DataChannel},
+    launch_config::{Data, DataChannel, ms_since_start},
     utils::transit::{
         attach_routes, collect_depot_destinations,
         parsers::{
@@ -53,6 +53,7 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
             *depot_destinations.write() = collect_depot_destinations(&new_stops);
 
             *stops.write() = new_stops;
+            log::info!("Startup: timetables ready after {} ms", ms_since_start());
         });
     });
 

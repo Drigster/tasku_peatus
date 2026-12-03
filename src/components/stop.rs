@@ -104,6 +104,7 @@ impl Component for StopComponent {
             &data.transit_data.depot_destinations,
             ServiceClock::now(),
         );
+        log_first_rows(&rows);
 
         rect()
             .width(Size::Fill)
@@ -225,6 +226,17 @@ impl Component for StopComponent {
                         ]
                     }),
             )
+    }
+}
+
+/// Logs, once per run, how long after start the first departure rows showed.
+fn log_first_rows(rows: &[(RouteType, DepartureTimes)]) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !rows.is_empty() && !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::info!(
+            "Startup: first departure rows after {} ms",
+            crate::launch_config::ms_since_start()
+        );
     }
 }
 

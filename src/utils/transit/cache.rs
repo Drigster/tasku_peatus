@@ -120,13 +120,25 @@ pub fn load<T>(
 where
     T: SerializeRevisioned + DeserializeRevisioned,
 {
+    let started = std::time::Instant::now();
     let server = server_version(url);
+    log::info!(
+        "{name}: server check took {} ms",
+        started.elapsed().as_millis()
+    );
     let cached_at = cached_at(data_path, stamp_path);
     log::debug!("{name}: server {server:?}, cache written {cached_at:?}");
 
     if plan(server, cached_at) == Plan::UseCache {
+        let started = std::time::Instant::now();
         match read_cache(data_path) {
-            Ok(data) => return Ok(data),
+            Ok(data) => {
+                log::info!(
+                    "{name}: read the cache in {} ms",
+                    started.elapsed().as_millis()
+                );
+                return Ok(data);
+            }
             // A broken cache is no reason to give up; try the server.
             Err(e) => log::error!("Error reading cached {name}: {e}"),
         }

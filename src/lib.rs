@@ -2,6 +2,8 @@
 use winit::platform::android::activity::AndroidApp;
 
 mod app;
+#[cfg(test)]
+mod bench;
 mod components;
 mod hooks;
 mod launch_config;
