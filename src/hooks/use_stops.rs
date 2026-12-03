@@ -107,7 +107,13 @@ fn look_up(
         if !loaded.contains(&stop.stop_id)
             && !new_timetables.iter().any(|(id, _)| id == &stop.stop_id)
         {
-            let timetable = db::stop_timetable(conn, &stop.stop_id, clock.today, clock.weekday)?;
+            let timetable = db::service_timetable(
+                conn,
+                &stop.stop_id,
+                clock.today,
+                clock.weekday,
+                clock.now_minutes,
+            )?;
             new_timetables.push((stop.stop_id.clone(), timetable));
         }
     }

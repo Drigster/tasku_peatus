@@ -671,7 +671,14 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        let timetable = db::stop_timetable(&conn, stop_id, clock.today, clock.weekday).unwrap();
+        let timetable = db::service_timetable(
+            &conn,
+            stop_id,
+            clock.today,
+            clock.weekday,
+            clock.now_minutes,
+        )
+        .unwrap();
         build_rows(
             &timetable,
             live.get(&siri_id),
@@ -765,6 +772,50 @@ mod tests {
         parse_departures(&[(vec!["1001".to_string()], body)])
             .expect("feed parses")
             .0
+    }
+
+    // --- Kadriorg just after midnight ----------------------------------
+
+    /// A live feed for Kadriorg (siri 1011) with the given departure lines.
+    /// After midnight the real feed counts seconds from the new midnight.
+    fn kadriorg_feed(lines: &str) -> Departures {
+        let body = format!(
+            "Transport,RouteNum,ExpectedTimeInSeconds,ScheduleTimeInSeconds,60,version20201024\n\
+             stop,1011\n{lines}"
+        );
+        parse_departures(&[(vec!["1011".to_string()], body)])
+            .expect("feed parses")
+            .0
+    }
+
+    #[test]
+    fn the_night_befores_last_bus_shows_after_midnight() {
+        // 00:01 on Wednesday: Tuesday's 23:50 from Viru reaches Kadriorg at
+        // 00:04, before Wednesday's first bus at 08:12.
+        let rows = rows_at("10011-1", &Departures::new(), clock(WEDNESDAY, 3, 0, 1));
+        let bus = row(&rows, &bus("5"));
+        assert_eq!(texts(bus)[0], "00:04");
+        assert_eq!(bus.next_scheduled, Some(4));
+        assert!(bus.trip.is_some());
+    }
+
+    #[test]
+    fn after_midnight_the_live_feed_matches_the_night_befores_run() {
+        // The feed has the 00:04 a minute late, at 240 s scheduled and 300 s
+        // expected from the new midnight, the way the real feed sent it.
+        let live = kadriorg_feed("bus,5,300,240,Kadriorg,240,\n");
+        let rows = rows_at("10011-1", &live, clock(WEDNESDAY, 3, 0, 1));
+        let bus = row(&rows, &bus("5"));
+
+        assert_eq!(texts(bus)[0], "00:04");
+        assert!(!bus.scheduled_times[0].schedule_only);
+        assert_eq!(bus.until, Some(240));
+        assert_eq!(bus.delay_minutes, Some(1));
+        // The row opens the night before's trip.
+        let conn = test_fixtures::db();
+        let tuesday = db::stop_timetable(&conn, "10011-1", WEDNESDAY - 1, 2).unwrap();
+        let last = tuesday.iter().find(|entry| entry.minute == 1444).unwrap();
+        assert_eq!(bus.trip, Some(last.trip));
     }
 
     #[test]

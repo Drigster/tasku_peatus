@@ -46,6 +46,8 @@ All notable changes to Tasku Peatus. The format follows
 - **No internet connection:** the app no longer crashes, and uses the timetables it has.
 - **Countdown:** it comes from the soonest live arrival.
 - **Late departures:** delayed trams and buses are shown correctly.
+- **After midnight:** the night before's last trams and buses show until they've left,
+  with their trips, instead of every row jumping to the morning's first departure.
 - **Android location:**
   - location works again;
   - location updates start when location is switched on after launch.

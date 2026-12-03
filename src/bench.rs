@@ -33,8 +33,9 @@ const POINTS: [(&str, f64, f64); 4] = [
 
 const RADIUS_METERS: f64 = 150.0;
 
-/// Wednesday morning, Wednesday late evening, Saturday noon.
-const CLOCKS: [(&str, ServiceClock); 3] = [
+/// Wednesday morning, Wednesday late evening, just after midnight into
+/// Thursday, Saturday noon.
+const CLOCKS: [(&str, ServiceClock); 4] = [
     (
         "Wed 07:55",
         ServiceClock {
@@ -49,6 +50,14 @@ const CLOCKS: [(&str, ServiceClock); 3] = [
             now_minutes: 23 * 60 + 45,
             weekday: 3,
             today: 20789,
+        },
+    ),
+    (
+        "Thu 00:30",
+        ServiceClock {
+            now_minutes: 30,
+            weekday: 4,
+            today: 20790,
         },
     ),
     (
@@ -321,8 +330,14 @@ mod imp {
         stop_id: &str,
         clock: ServiceClock,
     ) -> Vec<(RouteType, DepartureTimes)> {
-        let timetable =
-            db::stop_timetable(&data.conn, stop_id, clock.today, clock.weekday).unwrap();
+        let timetable = db::service_timetable(
+            &data.conn,
+            stop_id,
+            clock.today,
+            clock.weekday,
+            clock.now_minutes,
+        )
+        .unwrap();
         build_rows(&timetable, None, &data.depot_destinations, clock)
     }
 
@@ -336,7 +351,14 @@ mod imp {
         let timetables: Vec<_> = nearby
             .iter()
             .map(|stop| {
-                db::stop_timetable(&data.conn, &stop.stop_id, clock.today, clock.weekday).unwrap()
+                db::service_timetable(
+                    &data.conn,
+                    &stop.stop_id,
+                    clock.today,
+                    clock.weekday,
+                    clock.now_minutes,
+                )
+                .unwrap()
             })
             .collect();
         Some(super::measure(200, || {
