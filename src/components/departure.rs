@@ -310,6 +310,26 @@ impl Component for DepartureComponent {
     }
 }
 
+/// A route's number on its transport colour, as the rows and search results
+/// show it.
+pub fn route_badge(route_type: &RouteType, text_color: Color) -> Element {
+    let (_, transport_color) = route_type.get_transport_icon_and_color();
+    rect()
+        .width(Size::px(35.0))
+        .height(Size::px(20.0))
+        .center()
+        .background(transport_color)
+        .corner_radius(8.0)
+        .child(
+            label()
+                .color(text_color)
+                .font_size(13.0)
+                .font_weight(FontWeight::BLACK)
+                .text(route_type.get_route().to_string()),
+        )
+        .into_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{countdown_text, format_time};
@@ -337,24 +357,4 @@ mod tests {
         assert_eq!(text(3600), "1 hours");
         assert_eq!(text(7300), "2 hours");
     }
-}
-
-/// A route's number on its transport colour, as the rows and search results
-/// show it.
-pub fn route_badge(route_type: &RouteType, text_color: Color) -> Element {
-    let (_, transport_color) = route_type.get_transport_icon_and_color();
-    rect()
-        .width(Size::px(35.0))
-        .height(Size::px(20.0))
-        .center()
-        .background(transport_color)
-        .corner_radius(8.0)
-        .child(
-            label()
-                .color(text_color)
-                .font_size(13.0)
-                .font_weight(FontWeight::BLACK)
-                .text(route_type.get_route().to_string()),
-        )
-        .into_element()
 }

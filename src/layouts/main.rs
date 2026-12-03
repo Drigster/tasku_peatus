@@ -40,6 +40,7 @@ impl Component for AppLayout {
         let title = match route {
             Route::Timetable => "Timetable",
             Route::Favourites => "Favourites",
+            Route::Search => "Search",
             Route::Logs => "Logs",
         };
 
@@ -128,6 +129,13 @@ impl Component for AppLayout {
                         lucide::star(),
                         "Favourites",
                         Route::Favourites,
+                        &route,
+                        title_color,
+                    ))
+                    .child(tab(
+                        lucide::search(),
+                        "Search",
+                        Route::Search,
                         &route,
                         title_color,
                     ))

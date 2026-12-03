@@ -8,3 +8,5 @@ mod loader;
 pub use loader::*;
 mod trip_stops;
 pub use trip_stops::*;
+mod search_result;
+pub use search_result::*;

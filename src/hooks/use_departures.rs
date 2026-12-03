@@ -14,7 +14,11 @@ const NEW_STOP_CHECK: Duration = Duration::from_millis(500);
 
 /// The SIRI ids of the nearby and favourite stops and the opened search
 /// results, each once.
-fn siri_ids(nearby: &[StopRadius], favourites: &[StopRadius], opened: &[StopRadius]) -> Vec<String> {
+fn siri_ids(
+    nearby: &[StopRadius],
+    favourites: &[StopRadius],
+    opened: &[StopRadius],
+) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for stop in nearby.iter().chain(favourites).chain(opened) {
         if !ids.contains(&stop.siri_id) {
@@ -127,7 +131,10 @@ mod tests {
         let nearby = [stop("10001-1", "1001"), stop("10002-1", "1003")];
         let favourites = [stop("10011-1", "1011"), stop("10001-1", "1001")];
         let opened = [stop("10013-1", "1013"), stop("10011-1", "1011")];
-        assert_eq!(siri_ids(&nearby, &favourites, &[]), ["1001", "1003", "1011"]);
+        assert_eq!(
+            siri_ids(&nearby, &favourites, &[]),
+            ["1001", "1003", "1011"]
+        );
         assert_eq!(
             siri_ids(&nearby, &favourites, &opened),
             ["1001", "1003", "1011", "1013"]

@@ -67,7 +67,8 @@ fn rank(stop: &SearchStop, name: &[char], query: &[char], query_text: &str) -> O
     {
         return Some(Match::WordStart);
     }
-    if ids.iter().any(|id| id.contains(query_text)) || name.windows(query.len()).any(|w| w == query) {
+    if ids.iter().any(|id| id.contains(query_text)) || name.windows(query.len()).any(|w| w == query)
+    {
         return Some(Match::Inside);
     }
     let allowed = allowed_typos(query.len());
@@ -150,7 +151,6 @@ pub fn damerau_levenshtein(a: &[char], b: &[char]) -> usize {
     d[a.len() * width + b.len()]
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,7 +179,10 @@ mod tests {
 
     #[test]
     fn a_shorter_name_comes_first_among_equal_matches() {
-        assert_eq!(found(&index(), "ringi"), ["Ringi 10013-1", "Ringi lõpp 10014-1"]);
+        assert_eq!(
+            found(&index(), "ringi"),
+            ["Ringi 10013-1", "Ringi lõpp 10014-1"]
+        );
     }
 
     #[test]
@@ -192,7 +195,10 @@ mod tests {
 
     #[test]
     fn short_queries_match_exactly() {
-        assert_eq!(found(&index(), "ka"), ["Kadriorg 10011-1", "Kaubamaja 10002-1"]);
+        assert_eq!(
+            found(&index(), "ka"),
+            ["Kadriorg 10011-1", "Kaubamaja 10002-1"]
+        );
         assert!(found(&index(), "kq").is_empty());
     }
 
@@ -225,20 +231,33 @@ mod tests {
             stop("2", "Kalmaru"), // inside
             stop("1", "Almaru"),  // word start
         ]);
-        let names: Vec<&str> = index.search("almar").iter().map(|s| s.name.as_str()).collect();
+        let names: Vec<&str> = index
+            .search("almar")
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(names, ["Almaru", "Kalmaru", "Lalmaru"]);
     }
 
     #[test]
     fn folding_drops_case_and_estonian_accents() {
-        assert_eq!(fold("Pärnu MNT Õismäe Ülemiste šŽ"), "parnu mnt oismae ulemiste sz");
+        assert_eq!(
+            fold("Pärnu MNT Õismäe Ülemiste šŽ"),
+            "parnu mnt oismae ulemiste sz"
+        );
     }
 
     #[test]
     fn a_swap_of_two_letters_is_one_edit() {
         let chars = |s: &str| s.chars().collect::<Vec<_>>();
-        assert_eq!(damerau_levenshtein(&chars("kadirorg"), &chars("kadriorg")), 1);
-        assert_eq!(damerau_levenshtein(&chars("kadriog"), &chars("kadriorg")), 1);
+        assert_eq!(
+            damerau_levenshtein(&chars("kadirorg"), &chars("kadriorg")),
+            1
+        );
+        assert_eq!(
+            damerau_levenshtein(&chars("kadriog"), &chars("kadriorg")),
+            1
+        );
         assert_eq!(damerau_levenshtein(&chars(""), &chars("abc")), 3);
         assert_eq!(damerau_levenshtein(&chars("abc"), &chars("abc")), 0);
     }
