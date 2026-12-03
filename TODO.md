@@ -22,8 +22,10 @@ Decisions, open questions and expected results are in
 [`docs/planned-features.md`](docs/planned-features.md). Go through each one's open
 questions before building it.
 
-- [ ] **Trip view:** tap a row to see that trip's times at the following stops. The data
-  is in the database; `db::stop_timetable` doesn't return trip ids yet.
+- [x] **Trip view:** tap a row to see that trip's times at the following stops.
+- [ ] **Trip view after the terminus:** many buses continue in the opposite direction
+  instead of going to the depot. Needs testing in the field; most likely needs a
+  hardcoded list of stops where buses continue. See `docs/planned-features.md`.
 - [ ] **Favourites.** The star in the stop header (`StopComponent`) isn't wired up.
 - [ ] **Stop search.**
 

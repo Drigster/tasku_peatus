@@ -111,3 +111,17 @@ Steps on the phone, final version:
 | First start after install: download and import | not measured | stops 57 ms, routes 504 ms; rows after 1.1 s |
 
 The APK grew from 24,980,767 to 26,895,519 bytes (23.8 → 25.6 MiB) with SQLite bundled.
+
+## Trip view
+
+Timetable entries got their trip id and position, two more columns in
+`db::stop_timetable`. Same snapshot, desktop, before and after:
+
+| Step | Before | After |
+|---|---|---|
+| Load and build rows, summed medians over the 12 point/time sets | 12.0 ms | 12.6 ms (+5%) |
+| Import both feeds | 142.7 ms | 145.3 ms (noise) |
+| Start with a cache | 0.113 ms | 0.112 ms |
+
+The rows dump is identical before and after.
+

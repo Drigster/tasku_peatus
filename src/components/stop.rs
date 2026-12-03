@@ -9,10 +9,12 @@ use freya::{
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    components::{DepartureComponent, DepartureTimes, ScheduledTime, format_time},
+    components::{
+        CARD_LAYER, DepartureComponent, DepartureTimes, ScheduledTime, format_time, shadow_behind,
+    },
     launch_config::DataChannel,
     utils::transit::{
-        db::TimetableEntry,
+        db::{TimetableEntry, TripRef},
         parsers::{departures::Departure, routes::RouteType, stops::StopRadius},
     },
 };
@@ -30,6 +32,8 @@ struct Upcoming<'a> {
     minutes: u32,
     destination_name: &'a str,
     to_depot: bool,
+    /// `None` for a departure only the live feed knows.
+    trip: Option<TripRef>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -118,20 +122,14 @@ impl Component for StopComponent {
                     .width(Size::Fill)
                     .height(Size::px(35.0))
                     .margin((0.0, 4.0, 4.0, 4.0))
-                    .corner_radius(6.0)
-                    .shadow(
-                        Shadow::new()
-                            .x(3.0)
-                            .y(3.0)
-                            .blur(6.0)
-                            .color(Color::BLACK.with_a(102)),
-                    )
+                    .child(shadow_behind(6.0))
                     .child(
                         rect()
                             .width(Size::Fill)
                             .height(Size::Fill)
                             .spacing(2.0)
                             .corner_radius(6.0)
+                            .layer(Layer::Relative(CARD_LAYER))
                             .background(primary)
                             .direction(Direction::Horizontal)
                             .content(Content::Flex)
@@ -208,22 +206,14 @@ impl Component for StopComponent {
                             rect()
                                 .width(Size::Fill)
                                 .height(Size::px(70.0))
-                                .spacing(4.0)
-                                .corner_radius(6.0)
-                                .background(primary)
-                                .direction(Direction::Horizontal)
-                                .content(Content::Flex)
-                                .shadow(
-                                    Shadow::new()
-                                        .x(3.0)
-                                        .y(3.0)
-                                        .blur(6.0)
-                                        .color(Color::BLACK.with_a(102)),
-                                )
+                                .child(shadow_behind(6.0))
                                 .child(
                                     rect()
                                         .width(Size::Fill)
                                         .height(Size::Fill)
+                                        .corner_radius(6.0)
+                                        .layer(Layer::Relative(CARD_LAYER))
+                                        .background(primary)
                                         .center()
                                         .child(label().text("No departures")),
                                 )
@@ -325,7 +315,11 @@ pub(crate) fn build_rows(
         {
             Some(index) => index,
             None => {
-                grouped.push((entry.route_type.clone(), cutoff(&entry.route_type), Vec::new()));
+                grouped.push((
+                    entry.route_type.clone(),
+                    cutoff(&entry.route_type),
+                    Vec::new(),
+                ));
                 grouped.len() - 1
             }
         };
@@ -353,6 +347,7 @@ pub(crate) fn build_rows(
             minutes: entry.minute,
             destination_name: entry.destination_name.as_str(),
             to_depot: entry.to_depot,
+            trip: Some(entry.trip),
         });
     }
 
@@ -383,6 +378,7 @@ pub(crate) fn build_rows(
                     minutes,
                     destination_name: departure.destination_name.as_str(),
                     to_depot: depot_destinations.contains(&departure.destination_name),
+                    trip: None,
                 });
             }
         }
@@ -418,6 +414,7 @@ pub(crate) fn build_rows(
             .map(|next| next.destination_name.to_string())
             .unwrap_or_default();
         let next_scheduled = next.map(|next| next.minutes);
+        let trip = next.and_then(|next| next.trip);
 
         rows.push((
             route_type,
@@ -427,6 +424,8 @@ pub(crate) fn build_rows(
                 extra_data: None,
                 next_scheduled,
                 scheduled_times,
+                trip,
+                delay_minutes: None,
             },
         ));
     }
@@ -436,7 +435,10 @@ pub(crate) fn build_rows(
             // The soonest arrival, not the first line: a late bus overtaken by
             // the next one leaves the scheduled order and the expected order
             // apart, and the countdown should not depend on the feed's sorting.
-            let first = match live_departures.iter().min_by_key(|departure| departure.until) {
+            let first = match live_departures
+                .iter()
+                .min_by_key(|departure| departure.until)
+            {
                 Some(first) => first,
                 None => continue,
             };
@@ -447,6 +449,10 @@ pub(crate) fn build_rows(
                 row.destination_name = first.destination_name.clone();
                 row.until = Some(first.until);
                 row.extra_data = first.extra_data.clone();
+                // The trip follows the countdown too, so tapping the row opens
+                // the departure it counts down to.
+                row.trip = timetabled_trip(timetable, route_type, first);
+                row.delay_minutes = delay_minutes(first);
             } else {
                 // Same rule: everything the feed returns is kept, whether
                 // or not its scheduled minute has already passed. This route
@@ -480,6 +486,8 @@ pub(crate) fn build_rows(
                                 to_depot,
                             })
                             .collect(),
+                        trip: timetabled_trip(timetable, route_type, first),
+                        delay_minutes: delay_minutes(first),
                     },
                 ));
             }
@@ -513,6 +521,29 @@ pub(crate) fn build_rows(
     rows
 }
 
+/// The timetabled trip a live departure runs, found by its route and
+/// scheduled minute at this stop. `None` for a run the timetable lacks.
+fn timetabled_trip(
+    timetable: &[TimetableEntry],
+    route_type: &RouteType,
+    departure: &Departure,
+) -> Option<TripRef> {
+    let minute = u32::from(departure.scheduled_time);
+    let start = timetable.partition_point(|entry| entry.minute < minute);
+    timetable[start..]
+        .iter()
+        .take_while(|entry| entry.minute == minute)
+        .find(|entry| &entry.route_type == route_type)
+        .map(|entry| entry.trip)
+}
+
+/// Whole minutes a live departure is behind its timetable. `None` when it
+/// is on time or early: only lateness is shown.
+fn delay_minutes(departure: &Departure) -> Option<u32> {
+    let late = (departure.expected_time / 60).saturating_sub(u32::from(departure.scheduled_time));
+    (late > 0).then_some(late)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,9 +575,11 @@ mod tests {
     ) -> Vec<(RouteType, DepartureTimes)> {
         let conn = test_fixtures::db();
         let siri_id: String = conn
-            .query_row("SELECT siri_id FROM stops WHERE id = ?1", [stop_id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT siri_id FROM stops WHERE id = ?1",
+                [stop_id],
+                |row| row.get(0),
+            )
             .unwrap();
         let timetable = db::stop_timetable(&conn, stop_id, clock.today, clock.weekday).unwrap();
         build_rows(
@@ -705,6 +738,74 @@ mod tests {
 
         assert_eq!(order(&rows)[..2], [bus("5"), tram("T1")]);
         assert_eq!(texts(row(&rows, &tram("T1"))), ["07:50", "08:20"]);
+    }
+
+    // --- the trip a row opens -------------------------------------------
+
+    /// Wednesday's stop times at Viru (10001-1) of the trip leaving at `minute`.
+    fn viru_trip(minute: u32) -> TripRef {
+        db::stop_timetable(&test_fixtures::db(), "10001-1", WEDNESDAY, 3)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.minute == minute)
+            .unwrap()
+            .trip
+    }
+
+    #[test]
+    fn a_row_opens_the_trip_its_countdown_counts_down_to() {
+        // 08:12: the 08:00 is 13 min late and comes first.
+        let live = viru_feed(
+            "bus,5,29580,28800,Kadriorg,60,\n\
+             bus,5,29640,29700,Linnahall,120,\n",
+        );
+        let rows = rows_at("10001-1", &live, clock(WEDNESDAY, 3, 8, 12));
+        let bus = row(&rows, &bus("5"));
+        assert_eq!(bus.trip, Some(viru_trip(480)));
+        assert_eq!(bus.delay_minutes, Some(13));
+    }
+
+    #[test]
+    fn an_overtaking_bus_is_the_trip_opened() {
+        let live = viru_feed(
+            "bus,5,30000,28800,Kadriorg,480,\n\
+             bus,5,29640,29700,Linnahall,120,\n",
+        );
+        let rows = rows_at("10001-1", &live, clock(WEDNESDAY, 3, 8, 12));
+        let bus = row(&rows, &bus("5"));
+        // The 08:15 short variant, 1 min early: no delay shown.
+        assert_eq!(bus.trip, Some(viru_trip(495)));
+        assert_eq!(bus.delay_minutes, None);
+    }
+
+    #[test]
+    fn a_late_tram_past_its_minute_still_opens_its_trip() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        let tram = row(&rows, &tram("T1"));
+        assert_eq!(tram.trip, Some(viru_trip(470)));
+        assert_eq!(tram.delay_minutes, Some(8));
+    }
+
+    #[test]
+    fn without_live_data_the_first_time_is_the_trip_opened() {
+        let rows = rows_at("10001-1", &Departures::new(), clock(WEDNESDAY, 3, 9, 0));
+        let bus = row(&rows, &bus("9"));
+        assert_eq!(bus.trip, Some(viru_trip(600)));
+        assert_eq!(bus.delay_minutes, None);
+    }
+
+    #[test]
+    fn a_route_only_the_feed_knows_has_no_trip() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        assert_eq!(row(&rows, &bus("73")).trip, None);
     }
 
     #[test]
