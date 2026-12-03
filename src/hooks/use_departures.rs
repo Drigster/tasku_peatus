@@ -8,10 +8,15 @@ use crate::{
     utils::transit::parsers::{departures::get_departures, stops::StopRadius},
 };
 
-/// The SIRI ids of the nearby and favourite stops, each once.
-fn siri_ids(nearby: &[StopRadius], favourites: &[StopRadius]) -> Vec<String> {
+/// How often to look for a stop that has no live departures yet, such as a
+/// search result just opened, between the regular refreshes.
+const NEW_STOP_CHECK: Duration = Duration::from_millis(500);
+
+/// The SIRI ids of the nearby and favourite stops and the opened search
+/// results, each once.
+fn siri_ids(nearby: &[StopRadius], favourites: &[StopRadius], opened: &[StopRadius]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for stop in nearby.iter().chain(favourites) {
+    for stop in nearby.iter().chain(favourites).chain(opened) {
         if !ids.contains(&stop.siri_id) {
             ids.push(stop.siri_id.clone());
         }
@@ -26,6 +31,7 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
     let favourite_stops = radio.slice(DataChannel::FavouritesUpdate, |s| {
         &s.transit_data.favourite_stops
     });
+    let opened_stops = radio.slice(DataChannel::SearchUpdate, |s| &s.transit_data.opened_stops);
     let mut departures = radio.slice_mut(DataChannel::DeparturesUpdate, |s| {
         &mut s.transit_data.departures
     });
@@ -36,13 +42,21 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
     use_hook(|| {
         spawn(async move {
             let mut next_update = Utc::now();
+            // The stops the last fetch asked for.
+            let mut fetched: Vec<String> = Vec::new();
             loop {
-                if next_update > Utc::now() {
-                    smol::Timer::after((next_update - Utc::now()).to_std().unwrap()).await;
+                let siri_ids = siri_ids(
+                    &stops_radius.read(),
+                    &favourite_stops.read(),
+                    &opened_stops.read(),
+                );
+                let has_new_stop = siri_ids.iter().any(|id| !fetched.contains(id));
+                if next_update > Utc::now() && !has_new_stop {
+                    let wait = (next_update - Utc::now()).to_std().unwrap_or_default();
+                    smol::Timer::after(wait.min(NEW_STOP_CHECK)).await;
                     continue;
                 }
 
-                let siri_ids = siri_ids(&stops_radius.read(), &favourite_stops.read());
                 if siri_ids.is_empty() {
                     // Stops are still downloading/parsing. Back off rather than
                     // re-checking every 10ms, which pegged the UI executor at
@@ -51,6 +65,7 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
                     continue;
                 }
 
+                fetched = siri_ids.clone();
                 let stop_count = siri_ids.len();
                 let started = std::time::Instant::now();
                 let stops_departures = match get_departures(siri_ids).await {
@@ -108,9 +123,14 @@ mod tests {
     }
 
     #[test]
-    fn live_departures_cover_nearby_and_favourite_stops_once() {
+    fn live_departures_cover_every_shown_stop_once() {
         let nearby = [stop("10001-1", "1001"), stop("10002-1", "1003")];
         let favourites = [stop("10011-1", "1011"), stop("10001-1", "1001")];
-        assert_eq!(siri_ids(&nearby, &favourites), ["1001", "1003", "1011"]);
+        let opened = [stop("10013-1", "1013"), stop("10011-1", "1011")];
+        assert_eq!(siri_ids(&nearby, &favourites, &[]), ["1001", "1003", "1011"]);
+        assert_eq!(
+            siri_ids(&nearby, &favourites, &opened),
+            ["1001", "1003", "1011", "1013"]
+        );
     }
 }
