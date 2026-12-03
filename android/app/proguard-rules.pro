@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# The Rust library loads these classes and calls their methods through JNI by
+# name (see src/utils/jni_utils.rs), and implements their `external` methods.
+# R8 cannot see those uses, so keep the whole package unrenamed. It is only a
+# few small classes; the size win comes from the libraries.
+-keep class dev.drigster.taskupeatus.** { *; }
