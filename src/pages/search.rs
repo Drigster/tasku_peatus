@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use freya::{
+    icons::lucide,
     prelude::*,
     radio::{IntoWritable, use_radio},
 };
@@ -10,6 +11,11 @@ use crate::{
     launch_config::DataChannel,
     utils::{search::SearchIndex, transit::db},
 };
+
+/// Size of the text typed in the search box.
+const SEARCH_FONT_SIZE: f32 = 20.0;
+
+const PLACEHOLDER_COLOR: Color = Color::from_rgb(110, 110, 110);
 
 /// Finds any served stop by name, stop id or SIRI id, forgiving typos.
 #[derive(PartialEq)]
@@ -96,19 +102,32 @@ impl Component for Search {
             .height(Size::Fill)
             .content(Content::Flex)
             .child(
-                rect().width(Size::Fill).padding(4.0).child(
-                    Input::new(query.into_writable())
-                        .placeholder("Stop name or number")
-                        // Coming back to a search, its results show first.
-                        .auto_focus(typed.is_empty())
-                        .width(Size::Fill)
-                        .background(primary)
-                        .focus_background(primary)
-                        .color(text_primary)
-                        .placeholder_color(Color::from_rgb(110, 110, 110))
-                        .border_fill(Color::TRANSPARENT)
-                        .focus_border_fill(Color::from_rgb(30, 110, 160)),
-                ),
+                rect()
+                    .width(Size::Fill)
+                    .padding(4.0)
+                    // The input's text inherits this size.
+                    .font_size(SEARCH_FONT_SIZE)
+                    .child(
+                        Input::new(query.into_writable())
+                            .placeholder("Stop name or number")
+                            // Coming back to a search, its results show first.
+                            .auto_focus(typed.is_empty())
+                            .width(Size::Fill)
+                            .leading(
+                                SvgViewer::new(lucide::search())
+                                    .color(PLACEHOLDER_COLOR)
+                                    .width(Size::px(SEARCH_FONT_SIZE + 4.0))
+                                    .height(Size::px(SEARCH_FONT_SIZE + 4.0)),
+                            )
+                            .padding(Gaps::new(14.0, 12.0, 14.0, 8.0))
+                            .corner_radius(6.0)
+                            .background(primary)
+                            .focus_background(primary)
+                            .color(text_primary)
+                            .placeholder_color(PLACEHOLDER_COLOR)
+                            .border_fill(Color::TRANSPARENT)
+                            .focus_border_fill(Color::from_rgb(30, 110, 160)),
+                    ),
             )
             .child(
                 rect()
