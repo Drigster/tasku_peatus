@@ -38,20 +38,23 @@ keeps counting past midnight (00:01 is minute 1441).
 A late bus whose scheduled minute has already passed still matches its own trip,
 because matching uses the scheduled minute, not the expected one.
 
-### Data work this needs
+### Data: done
 
-`routes.txt` has every trip's time at every stop of its variant
-(`ExplodedTimes.times[stop][trip]`). `convert_route` currently flattens that into a list
-of times per stop, merging variants and folding weekdays, so the trip identity is lost.
-The routes cache has to keep:
+The timetables are in SQLite (`src/utils/transit/db.rs`), which keeps whole trips:
 
-- **Variants:** route type, destination, ordered stops and special dates.
-- **Trips:** variant, weekdays, valid from/to, and one time per stop.
-- **Stop index:** stop → (variant, position in its stop list). The departure rows and
-  the trip lookup both use it.
+- **`variants`:** one per `routes.txt` row: route type, destination, name.
+- **`variant_stops`:** each variant's ordered stops (`seq`). A loop lists its first stop
+  twice.
+- **`special_days`:** per variant, days that run another weekday's timetable (0 = not
+  running).
+- **`trips`:** variant, weekday bits, valid from/to.
+- **`stop_times`:** one row per trip and stop position: `(trip_id, seq, minute)`.
 
-Whether to use SQLite is decided while designing this, not before. Favourites and search
-will use the same data.
+Following a trip from the tapped stop is a lookup in `stop_times` by `trip_id`, joined to
+`variant_stops` for the stop ids. `db::stop_timetable` finds a stop's trips through
+`variant_stops`, so the trip behind a row's next departure is the one with that stop,
+minute and service day. It doesn't return the trip id yet; the trip view will add it.
+Favourites and search will use the same database.
 
 ### Open questions (ask before building)
 

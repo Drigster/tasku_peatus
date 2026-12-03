@@ -1,7 +1,9 @@
 # Test data
 
 A small transit network in the real feed formats. Unit tests load it through
-`src/test_fixtures.rs`. If you change a file here, update the tests that depend on it.
+`src/test_fixtures.rs`, which imports `stops.txt` and `routes.txt` into an in-memory
+timetable database with the app's own import code. If you change a file here, update the
+tests that depend on it.
 
 | File | Format | Contents |
 |---|---|---|
