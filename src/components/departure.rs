@@ -1,6 +1,11 @@
-use freya::{prelude::*, radio::use_radio};
+use freya::{
+    animation::{AnimNum, Ease, OnCreation, use_animation},
+    prelude::*,
+    radio::use_radio,
+};
 
 use crate::{
+    components::TripStops,
     launch_config::DataChannel,
     utils::transit::{db::TripRef, parsers::routes::RouteType},
 };
@@ -104,6 +109,36 @@ impl Component for DepartureComponent {
 
         let (transport_icon, transport_color) = self.route_type.get_transport_icon_and_color();
 
+        // Tapping the row opens the trip of its next departure under it.
+        let mut expanded = use_state(|| false);
+        let mut animation = use_animation(|conf| {
+            conf.on_creation(OnCreation::Finish);
+            AnimNum::new(0., 100.).ease(Ease::InOut).time(200)
+        });
+        use_side_effect(move || {
+            if expanded() {
+                if animation.peek().value() != 100.0 && !*animation.is_running().read() {
+                    animation.start();
+                }
+            } else if animation.peek().value() != 0.0 && !*animation.is_running().read() {
+                animation.reverse();
+            }
+        });
+        let open_percent = animation.read().value();
+
+        // The user's stop in the trip view shows what the row shows.
+        let here_time = match countdown {
+            Some(seconds) => match countdown_text(seconds) {
+                (value, _) if value == "now" => value,
+                (value, unit) => format!("in {value} {unit}"),
+            },
+            None => self
+                .departure_times
+                .next_scheduled
+                .map(format_time)
+                .unwrap_or_default(),
+        };
+
         let (primary, text_primary) = {
             let theme = theme.read();
             (theme.colors.primary, theme.colors.text_primary)
@@ -112,6 +147,8 @@ impl Component for DepartureComponent {
         rect()
             .width(Size::Fill)
             .corner_radius(6.0)
+            .background(primary)
+            .overflow(Overflow::Clip)
             .shadow(
                 Shadow::new()
                     .x(3.0)
@@ -127,6 +164,7 @@ impl Component for DepartureComponent {
                     .background(primary)
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
+                    .on_press(move |_| expanded.toggle())
                     .child(
                         rect()
                             .height(Size::px(70.0))
@@ -252,7 +290,24 @@ impl Component for DepartureComponent {
                             })
                     }),
             )
-            .child(rect().width(Size::Fill))
+            .child(
+                rect()
+                    .width(Size::Fill)
+                    .visible_height(VisibleSize::inner_percent(open_percent))
+                    .overflow(Overflow::Clip)
+                    // Kept while it closes, then dropped, so a closed row
+                    // doesn't hold its trip.
+                    .maybe_child((expanded() || open_percent > 0.0).then(|| {
+                        rect()
+                            .width(Size::Fill)
+                            .padding((0.0, 0.0, 6.0, 0.0))
+                            .child(TripStops {
+                                trip: self.departure_times.trip,
+                                here_time,
+                                delay_minutes: self.departure_times.delay_minutes,
+                            })
+                    })),
+            )
     }
 }
 
