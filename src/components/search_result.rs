@@ -6,7 +6,7 @@ use freya::{
 };
 
 use crate::{
-    components::{CARD_LAYER, FavouriteStar, StopDepartures, route_badge, shadow_behind},
+    components::{CARD_LAYER, FavouriteStar, StopDepartures, card_shadow, route_badge},
     launch_config::DataChannel,
     utils::transit::{db::SearchStop, parsers::stops::StopRadius},
 };
@@ -85,89 +85,94 @@ impl Component for SearchResult {
         rect()
             .width(Size::Fill)
             .child(
-                rect()
-                    .width(Size::Fill)
-                    .margin((0.0, 4.0, 4.0, 4.0))
-                    .child(shadow_behind(6.0))
-                    .child(
-                        rect()
-                            .width(Size::Fill)
-                            .corner_radius(6.0)
-                            .layer(Layer::Relative(CARD_LAYER))
-                            .background(primary)
-                            .padding((4.0, 0.0, 6.0, 0.0))
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.0))
-                                    .direction(Direction::Horizontal)
-                                    .on_press(move |_| {
-                                        let open = !opened.peek().contains(&stop_id);
-                                        log::info!(
-                                            "{} search result {name} ({stop_id})",
-                                            if open { "Opened" } else { "Closed" }
-                                        );
-                                        let mut ids = opened.write();
-                                        if open {
-                                            ids.push(stop_id.clone());
-                                        } else {
-                                            ids.retain(|id| id != &stop_id);
-                                        }
-                                    })
-                                    .child(
-                                        rect()
-                                            .width(Size::px(35.0))
-                                            .height(Size::px(35.0))
-                                            .padding(2.0)
-                                            .center()
-                                            .child(
-                                                SvgViewer::new(lucide::chevron_right())
-                                                    .rotation(rotation)
-                                                    .width(Size::Fill)
-                                                    .height(Size::Fill),
-                                            ),
-                                    )
-                                    .child(
-                                        rect()
-                                            .width(Size::flex(1.0))
-                                            .spacing(4.0)
-                                            .child(
-                                                rect()
-                                                    .height(Size::px(35.0))
-                                                    .direction(Direction::Horizontal)
-                                                    .cross_align(Alignment::Center)
-                                                    .spacing(8.0)
-                                                    .child(
-                                                        label()
-                                                            .color(text_primary)
-                                                            .font_size(20.0)
-                                                            .max_lines(1)
-                                                            .text(self.stop.name.clone()),
-                                                    )
-                                                    .child(
-                                                        label()
-                                                            .color(STOP_ID_COLOR)
-                                                            .font_size(13.0)
-                                                            .text(self.stop.stop_id.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                rect()
-                                                    .width(Size::Fill)
-                                                    .direction(Direction::Horizontal)
-                                                    .content(Content::Wrap {
-                                                        wrap_spacing: Some(4.0),
-                                                    })
-                                                    .spacing(4.0)
-                                                    .children(self.stop.routes.iter().map(
-                                                        |route| route_badge(route, text_primary),
-                                                    )),
-                                            ),
-                                    ),
-                            )
-                            .child(FavouriteStar::new(&stop)),
-                    ),
+                rect().width(Size::Fill).margin((0.0, 4.0, 4.0, 4.0)).child(
+                    rect()
+                        .width(Size::Fill)
+                        .corner_radius(6.0)
+                        .layer(Layer::Relative(CARD_LAYER))
+                        // On the card itself rather than a `shadow_behind`
+                        // element: Freya misplaces absolutely positioned
+                        // elements in a list whose items move, and stacked
+                        // the shadows of several results under one card.
+                        // The results after this one are drawn over its
+                        // shadow, as with a separate element.
+                        .shadow(card_shadow())
+                        .background(primary)
+                        .padding((4.0, 0.0, 6.0, 0.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .child(
+                            rect()
+                                .width(Size::flex(1.0))
+                                .direction(Direction::Horizontal)
+                                .on_press(move |_| {
+                                    let open = !opened.peek().contains(&stop_id);
+                                    log::info!(
+                                        "{} search result {name} ({stop_id})",
+                                        if open { "Opened" } else { "Closed" }
+                                    );
+                                    let mut ids = opened.write();
+                                    if open {
+                                        ids.push(stop_id.clone());
+                                    } else {
+                                        ids.retain(|id| id != &stop_id);
+                                    }
+                                })
+                                .child(
+                                    rect()
+                                        .width(Size::px(35.0))
+                                        .height(Size::px(35.0))
+                                        .padding(2.0)
+                                        .center()
+                                        .child(
+                                            SvgViewer::new(lucide::chevron_right())
+                                                .rotation(rotation)
+                                                .width(Size::Fill)
+                                                .height(Size::Fill),
+                                        ),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::flex(1.0))
+                                        .spacing(4.0)
+                                        .child(
+                                            rect()
+                                                .height(Size::px(35.0))
+                                                .direction(Direction::Horizontal)
+                                                .cross_align(Alignment::Center)
+                                                .spacing(8.0)
+                                                .child(
+                                                    label()
+                                                        .color(text_primary)
+                                                        .font_size(20.0)
+                                                        .max_lines(1)
+                                                        .text(self.stop.name.clone()),
+                                                )
+                                                .child(
+                                                    label()
+                                                        .color(STOP_ID_COLOR)
+                                                        .font_size(13.0)
+                                                        .text(self.stop.stop_id.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            rect()
+                                                .width(Size::Fill)
+                                                .direction(Direction::Horizontal)
+                                                .content(Content::Wrap {
+                                                    wrap_spacing: Some(4.0),
+                                                })
+                                                .spacing(4.0)
+                                                .children(
+                                                    self.stop.routes.iter().map(|route| {
+                                                        route_badge(route, text_primary)
+                                                    }),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(FavouriteStar::new(&stop)),
+                ),
             )
             .maybe_child((is_open || height > 0.0).then(|| {
                 rect()
