@@ -71,14 +71,6 @@ impl Component for StopComponent {
         // per scope and panic if the sequence differs between runs, so a render
         // that bailed out early used to be a latent crash.
         let theme = use_theme();
-        let radio = use_radio(DataChannel::TimetablesUpdate);
-        let departures_slice = radio.slice(DataChannel::DeparturesUpdate, |s| {
-            &s.transit_data.departures
-        });
-        let depot_destinations = radio.slice(DataChannel::StopsUpdate, |s| {
-            &s.transit_data.depot_destinations
-        });
-        let mut favourites = radio.slice_mut(DataChannel::FavouritesUpdate, |s| &mut s.favourites);
         let mut open = use_state(|| true);
         let mut animation = use_animation(|conf| {
             conf.on_creation(OnCreation::Finish);
@@ -108,45 +100,8 @@ impl Component for StopComponent {
             (theme.colors.primary, theme.colors.text_primary)
         };
 
-        // A stop whose timetable is still loading shows its live rows alone.
-        let data = radio.read();
-        let timetable = data
-            .transit_data
-            .timetables
-            .stops
-            .get(&self.stop.stop_id)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-
-        let departures = departures_slice.read();
-        let rows = build_rows(
-            timetable,
-            departures.get(&self.stop.siri_id),
-            &depot_destinations.read(),
-            ServiceClock::now(),
-        );
-        log_first_rows(&rows);
         let stop_name = self.stop.name.clone();
         let stop_id = self.stop.stop_id.clone();
-        let is_favourite = favourites.read().contains(&self.stop.stop_id);
-        let toggle_favourite = {
-            let stop_name = stop_name.clone();
-            let stop_id = stop_id.clone();
-            move |_| {
-                let updated = crate::utils::favourites::toggled(&favourites.peek(), &stop_id);
-                log::info!(
-                    "{} favourite {stop_name} ({stop_id})",
-                    if updated.contains(&stop_id) { "Added" } else { "Removed" }
-                );
-                favourites.set(updated.clone());
-                blocking::unblock(move || {
-                    if let Err(e) = crate::utils::favourites::save(&updated) {
-                        log::error!("Could not save the favourites: {e}");
-                    }
-                })
-                .detach();
-            }
-        };
 
         rect()
             .width(Size::Fill)
@@ -206,22 +161,7 @@ impl Component for StopComponent {
                                     ),
                             )
                             .child(rect().width(Size::flex(1.0)))
-                            .child(
-                                rect()
-                                    .width(Size::px(35.0))
-                                    .height(Size::px(35.0))
-                                    .padding(4.0)
-                                    .center()
-                                    .on_press(toggle_favourite)
-                                    .child(
-                                        SvgViewer::new(lucide::star())
-                                            .maybe(is_favourite, |star| {
-                                                star.fill(FAVOURITE_COLOR).stroke(FAVOURITE_COLOR)
-                                            })
-                                            .width(Size::Fill)
-                                            .height(Size::Fill),
-                                    ),
-                            ),
+                            .child(FavouriteStar::new(&self.stop)),
                     ),
             )
             .child(
@@ -232,34 +172,144 @@ impl Component for StopComponent {
                     .spacing(4.0)
                     .padding((0.0, 4.0, 4.0, 4.0))
                     .overflow(Overflow::Clip)
-                    .children(if !rows.is_empty() {
-                        // `rows` is owned and dropped right after, so move the
-                        // route type and times into each child rather than
-                        // cloning both per row per render.
-                        rows.into_iter()
-                            .map(|(route_type, departure_times)| {
-                                DepartureComponent::new(route_type, departure_times).into_element()
-                            })
-                            .collect()
-                    } else {
-                        vec![
+                    .child(StopDepartures::new(&self.stop)),
+            )
+    }
+}
+
+/// A stop's departure rows, or a "No departures" card: the body of a stop
+/// card and of an opened search result.
+#[derive(Clone, PartialEq)]
+pub struct StopDepartures {
+    stop_id: String,
+    siri_id: String,
+}
+
+impl StopDepartures {
+    pub fn new(stop: &StopRadius) -> Self {
+        Self {
+            stop_id: stop.stop_id.clone(),
+            siri_id: stop.siri_id.clone(),
+        }
+    }
+}
+
+impl Component for StopDepartures {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let radio = use_radio(DataChannel::TimetablesUpdate);
+        let departures_slice = radio.slice(DataChannel::DeparturesUpdate, |s| {
+            &s.transit_data.departures
+        });
+        let depot_destinations = radio.slice(DataChannel::StopsUpdate, |s| {
+            &s.transit_data.depot_destinations
+        });
+        let primary = theme.read().colors.primary;
+
+        // A stop whose timetable is still loading shows its live rows alone.
+        let data = radio.read();
+        let timetable = data
+            .transit_data
+            .timetables
+            .stops
+            .get(&self.stop_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+
+        let departures = departures_slice.read();
+        let rows = build_rows(
+            timetable,
+            departures.get(&self.siri_id),
+            &depot_destinations.read(),
+            ServiceClock::now(),
+        );
+        log_first_rows(&rows);
+
+        rect()
+            .width(Size::Fill)
+            .spacing(4.0)
+            .children(if !rows.is_empty() {
+                // `rows` is owned and dropped right after, so move the route
+                // type and times into each child rather than cloning both per
+                // row per render.
+                rows.into_iter()
+                    .map(|(route_type, departure_times)| {
+                        DepartureComponent::new(route_type, departure_times).into_element()
+                    })
+                    .collect()
+            } else {
+                vec![
+                    rect()
+                        .width(Size::Fill)
+                        .height(Size::px(70.0))
+                        .child(shadow_behind(6.0))
+                        .child(
                             rect()
                                 .width(Size::Fill)
-                                .height(Size::px(70.0))
-                                .child(shadow_behind(6.0))
-                                .child(
-                                    rect()
-                                        .width(Size::Fill)
-                                        .height(Size::Fill)
-                                        .corner_radius(6.0)
-                                        .layer(Layer::Relative(CARD_LAYER))
-                                        .background(primary)
-                                        .center()
-                                        .child(label().text("No departures")),
-                                )
-                                .into_element(),
-                        ]
-                    }),
+                                .height(Size::Fill)
+                                .corner_radius(6.0)
+                                .layer(Layer::Relative(CARD_LAYER))
+                                .background(primary)
+                                .center()
+                                .child(label().text("No departures")),
+                        )
+                        .into_element(),
+                ]
+            })
+    }
+}
+
+/// The star that adds a stop to the favourites or removes it, filled for a
+/// favourite.
+#[derive(Clone, PartialEq)]
+pub struct FavouriteStar {
+    stop_id: String,
+    name: String,
+}
+
+impl FavouriteStar {
+    pub fn new(stop: &StopRadius) -> Self {
+        Self {
+            stop_id: stop.stop_id.clone(),
+            name: stop.name.clone(),
+        }
+    }
+}
+
+impl Component for FavouriteStar {
+    fn render(&self) -> impl IntoElement {
+        let radio = use_radio(DataChannel::FavouritesUpdate);
+        let mut favourites = radio.slice_mut(DataChannel::FavouritesUpdate, |s| &mut s.favourites);
+        let is_favourite = favourites.read().contains(&self.stop_id);
+        let stop_id = self.stop_id.clone();
+        let name = self.name.clone();
+
+        rect()
+            .width(Size::px(35.0))
+            .height(Size::px(35.0))
+            .padding(4.0)
+            .center()
+            .on_press(move |_| {
+                let updated = crate::utils::favourites::toggled(&favourites.peek(), &stop_id);
+                log::info!(
+                    "{} favourite {name} ({stop_id})",
+                    if updated.contains(&stop_id) { "Added" } else { "Removed" }
+                );
+                favourites.set(updated.clone());
+                blocking::unblock(move || {
+                    if let Err(e) = crate::utils::favourites::save(&updated) {
+                        log::error!("Could not save the favourites: {e}");
+                    }
+                })
+                .detach();
+            })
+            .child(
+                SvgViewer::new(lucide::star())
+                    .maybe(is_favourite, |star| {
+                        star.fill(FAVOURITE_COLOR).stroke(FAVOURITE_COLOR)
+                    })
+                    .width(Size::Fill)
+                    .height(Size::Fill),
             )
     }
 }
