@@ -101,18 +101,28 @@ fn download(url: &str, header: &str) -> Result<String, LoadError> {
     Ok(body)
 }
 
+/// Whether a refresh changed the feed's data in the database.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Refreshed {
+    /// A new copy was downloaded and imported.
+    Imported,
+    /// The database already had the newest copy available.
+    Unchanged,
+}
+
 /// Brings `feed` in the database at `db_path` up to date with `url`,
 /// following [`plan`]. `header` is how the file's first line starts, and
 /// `import` parses a downloaded body into the database (see
 /// [`db::replace_feed`]). `Ok` means the database holds data for the feed,
-/// fresh or the newest available. Blocking: run it off the UI thread.
+/// fresh or the newest available; [`Refreshed`] says whether it changed.
+/// Blocking: run it off the UI thread.
 pub fn refresh(
     feed: Feed,
     url: &str,
     header: &str,
     db_path: &Path,
     import: impl FnOnce(&mut Connection, String) -> Result<(), LoadError>,
-) -> Result<(), LoadError> {
+) -> Result<Refreshed, LoadError> {
     let name = format!("{feed:?}").to_lowercase();
     let started = Instant::now();
     let server = server_version(url);
@@ -121,8 +131,10 @@ pub fn refresh(
         started.elapsed().as_millis()
     );
 
+    let opened = Instant::now();
     let mut conn = open_db(db_path)?;
     let cached_at = db::cached_at(&conn, feed)?;
+    log::debug!("{name}: opened the database in {} ms", opened.elapsed().as_millis());
     log::debug!("{name}: server {server:?}, cache written {cached_at:?}");
 
     if plan(server, cached_at) == Plan::UseCache {
@@ -131,7 +143,7 @@ pub fn refresh(
         } else {
             log::info!("{name}: the database is up to date");
         }
-        return Ok(());
+        return Ok(Refreshed::Unchanged);
     }
 
     let result = download(url, header).and_then(|body| {
@@ -141,11 +153,11 @@ pub fn refresh(
         Ok(())
     });
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Refreshed::Imported),
         // A failed import rolled back, so the previous data is still there.
         Err(e) if cached_at.is_some() => {
             log::warn!("Error updating {name}, using the cached copy instead: {e}");
-            Ok(())
+            Ok(Refreshed::Unchanged)
         }
         Err(e) => Err(e),
     }
@@ -239,7 +251,8 @@ mod tests {
     fn offline_the_database_is_used() {
         let path = temp_db("offline");
         cached(&path);
-        refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).unwrap();
+        let refreshed = refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).unwrap();
+        assert_eq!(refreshed, Refreshed::Unchanged);
         assert_eq!(stop_count(&path), 1);
     }
 
@@ -294,11 +307,12 @@ mod tests {
         let path = temp_db("feed");
 
         let mut received = String::new();
-        refresh(Feed::Stops, &url, "ID;", &path, |conn, body| {
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, |conn, body| {
             received = body;
             import_nothing(conn, String::new())
         })
         .unwrap();
+        assert_eq!(refreshed, Refreshed::Imported);
         assert_eq!(received, "\u{feff}ID;SiriID;Lat");
         let conn = db::open(&path).unwrap();
         assert!(db::cached_at(&conn, Feed::Stops).unwrap().is_some());

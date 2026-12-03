@@ -18,7 +18,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use geo::{Distance, Haversine, Point};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::utils::{
     preferences::app_cache_dir,
@@ -151,6 +151,18 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     // after a power cut is fine; NORMAL skips an fsync per commit.
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     ensure_schema(&mut conn)?;
+    Ok(conn)
+}
+
+/// Opens an existing database for reading, without the schema check and
+/// setup [`open`] does (which takes a write lock): for the app's queries once
+/// a refresh has opened it.
+pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(30))?;
     Ok(conn)
 }
 
@@ -482,6 +494,23 @@ mod tests {
 
         assert!(stops_near(&conn, CENTER.0, CENTER.1, 150.0).unwrap().is_empty());
         assert!(!stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reader_sees_imported_data_but_never_creates_a_file() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_reader_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+
+        assert!(open_reader(&file).is_err());
+        assert!(!file.exists());
+
+        let mut conn = open(&file).unwrap();
+        replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+        let reader = open_reader(&file).unwrap();
+        assert!(cached_at(&reader, Feed::Stops).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

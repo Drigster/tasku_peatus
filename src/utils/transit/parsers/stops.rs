@@ -32,7 +32,7 @@ pub struct StopRadius {
 
 /// Brings the stops in the database at `db_path` up to date with the server.
 /// See [`cache::refresh`].
-pub async fn refresh_stops(db_path: PathBuf) -> Result<(), LoadError> {
+pub async fn refresh_stops(db_path: PathBuf) -> Result<cache::Refreshed, LoadError> {
     blocking::unblock(move || {
         cache::refresh(Feed::Stops, STOPS_URL, "ID;SiriID;", &db_path, import_stops)
     })

@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
     sync::{
@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-use freya::{prelude::*, radio::Radio};
+use freya::{
+    prelude::*,
+    radio::{Radio, RadioSliceMut},
+};
+use rusqlite::Connection;
 
 use crate::{
     components::ServiceClock,
@@ -17,9 +21,10 @@ use crate::{
     utils::{
         preferences::app_cache_dir,
         transit::{
-            cache::{self, LoadError},
+            StopTimetables,
+            cache::{LoadError, Refreshed},
             db::{self, TimetableEntry},
-            parsers::{routes::refresh_routes, stops::refresh_stops},
+            parsers::{routes::refresh_routes, stops::StopRadius, stops::refresh_stops},
         },
     },
 };
@@ -43,15 +48,112 @@ const OLD_CACHE_FILES: [&str; 4] = [
     "routes_last_modified.dat",
 ];
 
+type Location = (f64, f64);
+
+/// The nearby stops at one location, with the timetables of those that were
+/// not loaded yet.
+struct Lookup {
+    location: Location,
+    clock: ServiceClock,
+    nearby: Vec<StopRadius>,
+    new_timetables: Vec<(String, Vec<TimetableEntry>)>,
+}
+
+/// Finds the stops near `location` and loads the timetables of those not in
+/// `loaded`, for the service day in `clock`. Blocking.
+fn look_up(
+    conn: &Connection,
+    location: Location,
+    clock: ServiceClock,
+    loaded: &HashSet<String>,
+) -> rusqlite::Result<Lookup> {
+    let nearby = db::stops_near(conn, location.0, location.1, STOPS_RADIUS_METERS)?;
+    let mut new_timetables = Vec::new();
+    for stop in &nearby {
+        if !loaded.contains(&stop.stop_id) {
+            let timetable = db::stop_timetable(conn, &stop.stop_id, clock.today, clock.weekday)?;
+            new_timetables.push((stop.stop_id.clone(), timetable));
+        }
+    }
+    Ok(Lookup {
+        location,
+        clock,
+        nearby,
+        new_timetables,
+    })
+}
+
+/// The stop ids whose timetables for `clock`'s day are already loaded.
+fn loaded_stops(timetables: &StopTimetables, clock: ServiceClock) -> HashSet<String> {
+    if timetables.day == clock.today {
+        timetables.stops.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    }
+}
+
+/// The app state a lookup updates, and what the lookups share.
+#[derive(Clone)]
+struct NearbyState {
+    stops_radius: RadioSliceMut<Data, Vec<StopRadius>, DataChannel>,
+    timetables: RadioSliceMut<Data, StopTimetables, DataChannel>,
+    /// The location and service day of the last lookup started, so the
+    /// per-second tick doesn't repeat it.
+    last: Rc<Cell<Option<(Location, u32)>>>,
+    /// Lookups can finish out of order; only the latest one is published.
+    latest: Arc<AtomicU64>,
+    /// A lookup that finished before the timetables were ready. It read the
+    /// database before the freshness check, so it is published only if that
+    /// check changed nothing.
+    pending: Rc<RefCell<Option<Lookup>>>,
+}
+
+impl NearbyState {
+    /// Publishes a lookup: the timetables first, so the stops show with them.
+    fn apply(&mut self, lookup: Lookup) {
+        let Lookup {
+            location,
+            clock,
+            nearby,
+            new_timetables,
+        } = lookup;
+        self.last.set(Some((location, clock.today)));
+        if !new_timetables.is_empty() || self.timetables.peek().day != clock.today {
+            let mut timetables = self.timetables.write();
+            if timetables.day != clock.today {
+                timetables.day = clock.today;
+                timetables.stops.clear();
+            }
+            if timetables.stops.len() + new_timetables.len() > MAX_CACHED_TIMETABLES {
+                timetables
+                    .stops
+                    .retain(|stop_id, _| nearby.iter().any(|stop| &stop.stop_id == stop_id));
+            }
+            timetables.stops.extend(new_timetables);
+        }
+        self.stops_radius.set_if_modified(nearby);
+    }
+}
+
 pub fn use_stops(radio: &Radio<Data, DataChannel>) {
-    use_timetable_database(radio);
-    use_stops_nearby(radio);
-    use_stop_timetables(radio);
+    let state = NearbyState {
+        stops_radius: radio.slice_mut(DataChannel::StopsRadiusUpdate, |s| {
+            &mut s.transit_data.stops_radius
+        }),
+        timetables: radio.slice_mut(DataChannel::TimetablesUpdate, |s| {
+            &mut s.transit_data.timetables
+        }),
+        last: use_hook(|| Rc::new(Cell::new(None))),
+        latest: use_hook(|| Arc::new(AtomicU64::new(0))),
+        pending: use_hook(|| Rc::new(RefCell::new(None))),
+    };
+    use_timetable_database(radio, state.clone());
+    use_stops_nearby(radio, state);
 }
 
 /// Brings both feeds in the database up to date, then marks the timetables
-/// ready.
-fn use_timetable_database(radio: &Radio<Data, DataChannel>) {
+/// ready, publishing the nearby stops in the same step.
+fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) {
     let mut ready = radio.slice_mut(DataChannel::StopsUpdate, |s| {
         &mut s.transit_data.timetable_ready
     });
@@ -59,29 +161,47 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>) {
         &mut s.transit_data.depot_destinations
     });
     let mut timetable_error = radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_error);
+    let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
 
     use_hook(|| {
+        let mut state = state.clone();
         spawn(async move {
+            log::debug!("Startup: timetable refresh starts at {} ms", ms_since_start());
             let db_path = db::path();
+            // Not waited for: nothing depends on it.
             blocking::unblock(|| {
                 for name in OLD_CACHE_FILES {
                     let _ = std::fs::remove_file(app_cache_dir().join(name));
                 }
             })
-            .await;
+            .detach();
+
+            // Read while the server is asked for newer copies; used only if
+            // the database turns out to be up to date.
+            let prepared_depots = blocking::unblock({
+                let db_path = db_path.clone();
+                move || -> Result<HashSet<String>, LoadError> {
+                    Ok(db::depot_destinations(&db::open_reader(&db_path)?)?)
+                }
+            });
 
             // Independent downloads, so run them concurrently rather than
             // serializing two network round trips at startup. Without a
             // connection and without a database neither can load, so keep
             // retrying instead of giving up.
+            let mut unchanged = true;
             loop {
-                match smol::future::zip(
+                let (stops, routes) = smol::future::zip(
                     refresh_stops(db_path.clone()),
                     refresh_routes(db_path.clone()),
                 )
-                .await
-                {
-                    (Ok(()), Ok(())) => break,
+                .await;
+                // A feed that did refresh may have changed the data, even
+                // if the other failed.
+                unchanged &= !matches!(stops, Ok(Refreshed::Imported))
+                    && !matches!(routes, Ok(Refreshed::Imported));
+                match (stops, routes) {
+                    (Ok(_), Ok(_)) => break,
                     (stops, routes) => {
                         let error = stops.err().or(routes.err()).unwrap();
                         log::error!("Error loading timetables: {error}");
@@ -93,14 +213,55 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>) {
                 }
             }
             timetable_error.set_if_modified(None);
+            log::debug!("Startup: both feeds refreshed at {} ms", ms_since_start());
 
-            let depots = blocking::unblock(move || -> Result<HashSet<String>, LoadError> {
-                Ok(db::depot_destinations(&cache::open_db(&db_path)?)?)
-            })
-            .await;
-            match depots {
-                Ok(depots) => *depot_destinations.write() = depots,
-                Err(e) => log::error!("Error reading depot destinations: {e}"),
+            // What was read before the check still holds if no feed changed,
+            // for the location and day it was read for.
+            let current = *location.peek();
+            let clock = ServiceClock::now();
+            let prepared_depots = prepared_depots.await.ok().filter(|_| unchanged);
+            let pending = state.pending.borrow_mut().take().filter(|lookup| {
+                unchanged && Some(lookup.location) == current && lookup.clock.today == clock.today
+            });
+            log::debug!(
+                "Startup: prepared depots {}, prepared stops {}",
+                if prepared_depots.is_some() { "used" } else { "not used" },
+                if pending.is_some() { "used" } else { "not used" },
+            );
+
+            let read = match (prepared_depots, pending) {
+                (Some(depots), pending) if pending.is_some() || current.is_none() => {
+                    Ok((depots, pending))
+                }
+                (prepared_depots, _) => {
+                    let loaded = loaded_stops(&state.timetables.peek(), clock);
+                    let db_path = db_path.clone();
+                    blocking::unblock(move || -> Result<_, LoadError> {
+                        let conn = db::open_reader(&db_path)?;
+                        let depots = match prepared_depots {
+                            Some(depots) => depots,
+                            None => db::depot_destinations(&conn)?,
+                        };
+                        let lookup = current
+                            .map(|location| look_up(&conn, location, clock, &loaded))
+                            .transpose()?;
+                        Ok((depots, lookup))
+                    })
+                    .await
+                }
+            };
+
+            match read {
+                Ok((depots, lookup)) => {
+                    *depot_destinations.write() = depots;
+                    if let Some(lookup) = lookup {
+                        // Counts as the latest lookup, so one still running
+                        // from before the check is not published over it.
+                        state.latest.fetch_add(1, Ordering::Relaxed);
+                        state.apply(lookup);
+                    }
+                }
+                Err(e) => log::error!("Error reading the timetable database: {e}"),
             }
 
             *ready.write() = true;
@@ -109,119 +270,54 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>) {
     });
 }
 
-/// Lists the served stops around the user's location.
-fn use_stops_nearby(radio: &Radio<Data, DataChannel>) {
+/// Lists the served stops around the user's location and loads the
+/// timetables of those not loaded yet, in one step off the UI thread, so a
+/// stop appears with its timetable. Runs when the location or the service
+/// day changes, and already before the timetables are ready: that result is
+/// kept aside for [`use_timetable_database`] to publish.
+fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
     let ready = radio.slice(DataChannel::StopsUpdate, |s| &s.transit_data.timetable_ready);
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
-    let stops_radius = radio.slice_mut(DataChannel::StopsRadiusUpdate, |s| {
-        &mut s.transit_data.stops_radius
-    });
-    // Lookups run off the UI thread and can finish out of order; only the
-    // latest one is published.
-    let latest = use_hook(|| Arc::new(AtomicU64::new(0)));
-
-    use_side_effect(move || {
-        if !*ready.read() {
-            return;
-        }
-        let Some((lat, lon)) = *location.read() else {
-            return;
-        };
-
-        let lookup = latest.fetch_add(1, Ordering::Relaxed) + 1;
-        let latest = latest.clone();
-        let mut stops_radius = stops_radius.clone();
-        spawn(async move {
-            let found = blocking::unblock(move || -> Result<_, LoadError> {
-                let conn = cache::open_db(&db::path())?;
-                Ok(db::stops_near(&conn, lat, lon, STOPS_RADIUS_METERS)?)
-            })
-            .await;
-            if latest.load(Ordering::Relaxed) != lookup {
-                return;
-            }
-            match found {
-                Ok(found) => stops_radius.set_if_modified(found),
-                Err(e) => log::error!("Error finding nearby stops: {e}"),
-            }
-        });
-    });
-}
-
-/// Loads the timetables of the nearby stops for the current service day:
-/// stops that come into range, and all of them again when the day changes.
-fn use_stop_timetables(radio: &Radio<Data, DataChannel>) {
-    let stops_radius = radio.slice(DataChannel::StopsRadiusUpdate, |s| {
-        &s.transit_data.stops_radius
-    });
     // Ticks once a second, so a new service day is noticed at midnight.
     let now = radio.slice(DataChannel::TickUpdate, |s| &s.now);
-    let timetables = radio.slice_mut(DataChannel::TimetablesUpdate, |s| {
-        &mut s.transit_data.timetables
-    });
-    let loading = use_hook(|| Rc::new(Cell::new(false)));
 
     use_side_effect(move || {
         let _ = now.read();
-        if loading.get() {
+        let is_ready = *ready.read();
+        let Some(current) = *location.read() else {
             return;
-        }
-
-        let clock = ServiceClock::now();
-        let nearby: Vec<String> = stops_radius
-            .read()
-            .iter()
-            .map(|stop| stop.stop_id.clone())
-            .collect();
-        let missing: Vec<String> = {
-            let timetables = timetables.read();
-            nearby
-                .iter()
-                .filter(|stop_id| {
-                    timetables.day != clock.today || !timetables.stops.contains_key(*stop_id)
-                })
-                .cloned()
-                .collect()
         };
-        if missing.is_empty() {
+        let clock = ServiceClock::now();
+        if state.last.get() == Some((current, clock.today)) {
             return;
         }
+        state.last.set(Some((current, clock.today)));
 
-        loading.set(true);
-        let loading = loading.clone();
-        let mut timetables = timetables.clone();
+        // Peeked, not read: loading timetables must not trigger a lookup.
+        let loaded = loaded_stops(&state.timetables.peek(), clock);
+        let lookup_id = state.latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut state = state.clone();
+        let ready = ready.clone();
         spawn(async move {
-            let loaded = blocking::unblock(
-                move || -> Result<Vec<(String, Vec<TimetableEntry>)>, LoadError> {
-                    let conn = cache::open_db(&db::path())?;
-                    missing
-                        .into_iter()
-                        .map(|stop_id| {
-                            let timetable =
-                                db::stop_timetable(&conn, &stop_id, clock.today, clock.weekday)?;
-                            Ok((stop_id, timetable))
-                        })
-                        .collect()
-                },
-            )
+            let result = blocking::unblock(move || -> Result<_, LoadError> {
+                let conn = db::open_reader(&db::path())?;
+                Ok(look_up(&conn, current, clock, &loaded)?)
+            })
             .await;
-            loading.set(false);
-
-            match loaded {
-                Ok(loaded) => {
-                    let mut timetables = timetables.write();
-                    if timetables.day != clock.today {
-                        timetables.day = clock.today;
-                        timetables.stops.clear();
-                    }
-                    if timetables.stops.len() + loaded.len() > MAX_CACHED_TIMETABLES {
-                        timetables
-                            .stops
-                            .retain(|stop_id, _| nearby.contains(stop_id));
-                    }
-                    timetables.stops.extend(loaded);
+            if state.latest.load(Ordering::Relaxed) != lookup_id {
+                return;
+            }
+            match result {
+                Ok(lookup) if *ready.peek() => state.apply(lookup),
+                Ok(lookup) => *state.pending.borrow_mut() = Some(lookup),
+                // Before the first refresh there may be no database yet;
+                // the refresh does its own lookup then.
+                Err(_) if !is_ready => {}
+                Err(e) => {
+                    log::error!("Error finding nearby stops: {e}");
+                    // Try again on the next tick.
+                    state.last.set(None);
                 }
-                Err(e) => log::error!("Error loading stop timetables: {e}"),
             }
         });
     });
