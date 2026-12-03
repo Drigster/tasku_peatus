@@ -35,7 +35,13 @@ impl Component for AppLayout {
         let scale_factor: State<f32> = use_state(|| 2.625);
         let scale = *scale_factor.read();
 
-        let on_logs = RouterContext::get().current::<Route>() == Route::Logs;
+        let route = RouterContext::get().current::<Route>();
+        let on_logs = route == Route::Logs;
+        let title = match route {
+            Route::Timetable => "Timetable",
+            Route::Favourites => "Favourites",
+            Route::Logs => "Logs",
+        };
 
         let (background_color, title_color) = {
             let theme = theme.read();
@@ -50,6 +56,7 @@ impl Component for AppLayout {
                 offsets.3 / scale,
             ))
             .expanded()
+            .content(Content::Flex)
             .background(background_color)
             .child(
                 rect()
@@ -81,7 +88,7 @@ impl Component for AppLayout {
                                 .font_size(20.0)
                                 .font_weight(FontWeight::MEDIUM)
                                 .color(title_color)
-                                .text(if on_logs { "Logs" } else { "Timetable" }),
+                                .text(title),
                         ),
                     )
                     .child(bar_button(
@@ -90,8 +97,85 @@ impl Component for AppLayout {
                         || RouterContext::get().push(Route::Logs),
                     )),
             )
-            .child(Outlet::<Route>::new())
+            .child(
+                rect()
+                    .width(Size::Fill)
+                    .height(Size::flex(1.0))
+                    .child(Outlet::<Route>::new()),
+            )
+            // The logs page is reached from the top bar and left with its
+            // back arrow; the tabs are for the two stop lists.
+            .maybe_child((!on_logs).then(|| {
+                rect()
+                    .width(Size::Fill)
+                    .height(Size::px(BOTTOM_BAR_HEIGHT))
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .shadow(
+                        Shadow::new()
+                            .y(-4.0)
+                            .blur(4.0)
+                            .color(Color::BLACK.with_a(64)),
+                    )
+                    .child(tab(
+                        lucide::map_pin(),
+                        "Nearby",
+                        Route::Timetable,
+                        &route,
+                        title_color,
+                    ))
+                    .child(tab(
+                        lucide::star(),
+                        "Favourites",
+                        Route::Favourites,
+                        &route,
+                        title_color,
+                    ))
+                    .into_element()
+            }))
     }
+}
+
+const BOTTOM_BAR_HEIGHT: f32 = 56.0;
+
+/// Alpha of an inactive tab's icon and label.
+const INACTIVE_TAB_ALPHA: u8 = 150;
+
+/// One tab of the bottom bar: switches to `target` in place, so the tabs
+/// don't stack up history.
+fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: Color) -> Element {
+    let active = *current == target;
+    let color = if active {
+        color
+    } else {
+        color.with_a(INACTIVE_TAB_ALPHA)
+    };
+    rect()
+        .width(Size::flex(1.0))
+        .height(Size::Fill)
+        .center()
+        .spacing(2.0)
+        .on_press(move |_| {
+            if !active {
+                log::info!("Switched to the {name} tab");
+                RouterContext::get().replace(target.clone());
+            }
+        })
+        .child(
+            SvgViewer::new(icon)
+                .color(color)
+                .maybe(active, |icon| icon.stroke_width(2.5))
+                .width(Size::px(24.0))
+                .height(Size::px(24.0)),
+        )
+        .child(
+            label()
+                .font_size(12.0)
+                .font_weight(if active { FontWeight::BOLD } else { FontWeight::NORMAL })
+                .color(color)
+                .text(name),
+        )
+        .into_element()
 }
 
 /// A square button in the top bar, or an empty space of the same size.
