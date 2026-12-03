@@ -46,6 +46,10 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
 
     radio_station.write_channel(DataChannel::NoUpdate).state_tx = Some(state_tx.clone());
 
+    let favourites = crate::utils::favourites::load();
+    log::info!("Favourites: {}", favourites.len());
+    radio_station.write_channel(DataChannel::NoUpdate).favourites = favourites;
+
     LaunchConfig::new()
         .with_task(move |_| async move {
             while let Some(channel_data) = state_rx.next().await {
@@ -91,6 +95,9 @@ pub struct Data {
     pub is_location_enabled: bool,
     pub location: Option<(f64, f64)>,
 
+    /// Favourite stop ids, in the order they were added.
+    pub favourites: Vec<String>,
+
     pub state: Option<AppState>,
 
     /// Why the timetables could not be loaded, while they are being retried.
@@ -118,6 +125,7 @@ pub enum DataChannel {
     DepartureUpdate(String),
     LocationUpdate,
     LocationEnabledUpdate,
+    FavouritesUpdate,
     ErrorStateUpdate,
     TimetablesUpdate,
     StateUpdate,

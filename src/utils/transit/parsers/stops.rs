@@ -21,13 +21,15 @@ pub struct Stop {
     pub name: String,
 }
 
-/// A served stop near the user, as the timetable page lists it.
+/// A stop as the stop cards show it: a served stop near the user, or a
+/// favourite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StopRadius {
     pub stop_id: String,
     pub siri_id: String,
     pub name: String,
-    pub distance: u64,
+    /// Metres from the user, when their location is known.
+    pub distance: Option<u64>,
 }
 
 /// Brings the stops in the database at `db_path` up to date with the server.

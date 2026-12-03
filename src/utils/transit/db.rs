@@ -289,10 +289,53 @@ pub fn stops_near(
             stop_id,
             siri_id,
             name,
-            distance: distance as u64,
+            distance: Some(distance as u64),
         });
     }
     stops.sort_by(|a, b| a.distance.cmp(&b.distance).then(a.stop_id.cmp(&b.stop_id)));
+    Ok(stops)
+}
+
+/// The stops in `ids` that the stops feed has, wherever they are: the
+/// favourites. With a `location` (lat, lon) they get their distance and come
+/// nearest first; without one, by name.
+pub fn stops_by_id(
+    conn: &Connection,
+    ids: &[String],
+    location: Option<(f64, f64)>,
+) -> rusqlite::Result<Vec<StopRadius>> {
+    let mut statement = conn.prepare_cached("SELECT siri_id, name, lat, lon FROM stops WHERE id = ?1")?;
+    let mut stops = Vec::new();
+    for id in ids {
+        let found = statement
+            .query_row([id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, f64>(3)?,
+                ))
+            })
+            .optional()?;
+        let Some((siri_id, name, lat, lon)) = found else {
+            continue;
+        };
+        let distance = location.map(|(user_lat, user_lon)| {
+            Haversine.distance(Point::new(user_lon, user_lat), Point::new(lon, lat)) as u64
+        });
+        stops.push(StopRadius {
+            stop_id: id.clone(),
+            siri_id,
+            name,
+            distance,
+        });
+    }
+    stops.sort_by(|a, b| {
+        a.distance
+            .cmp(&b.distance)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.stop_id.cmp(&b.stop_id))
+    });
     Ok(stops)
 }
 
@@ -409,7 +452,7 @@ mod tests {
         // 10004-1 is 300 m away.
         assert_eq!(ids, ["10001-1", "10001-2", "10002-1"]);
 
-        let distances: Vec<u64> = found.iter().map(|stop| stop.distance).collect();
+        let distances: Vec<u64> = found.iter().map(|stop| stop.distance.unwrap()).collect();
         assert_eq!(distances[0], 0);
         assert!((43..=46).contains(&distances[1]), "{distances:?}");
         assert!((110..=113).contains(&distances[2]), "{distances:?}");
@@ -430,6 +473,48 @@ mod tests {
     fn nothing_near_a_point_far_from_every_stop() {
         let conn = test_fixtures::db();
         assert!(stops_near(&conn, 58.0, 26.0, 150.0).unwrap().is_empty());
+    }
+
+    // --- favourites -------------------------------------------------------
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    #[test]
+    fn favourites_are_found_wherever_they_are_nearest_first() {
+        let conn = test_fixtures::db();
+        // Kadriorg is far from Viru; Hobujaama is 300 m away.
+        let found = stops_by_id(&conn, &ids(&["10011-1", "10004-1", "10001-1"]), Some(CENTER)).unwrap();
+        let order: Vec<&str> = found.iter().map(|stop| stop.stop_id.as_str()).collect();
+        assert_eq!(order, ["10001-1", "10004-1", "10011-1"]);
+        assert_eq!(found[0].distance, Some(0));
+        assert!(found[1].distance.unwrap() > 250);
+        assert_eq!(found[2].name, "Kadriorg");
+    }
+
+    #[test]
+    fn without_a_location_favourites_have_no_distance_and_go_by_name() {
+        let conn = test_fixtures::db();
+        let found = stops_by_id(&conn, &ids(&["10002-1", "10011-1", "10001-2", "10001-1"]), None).unwrap();
+        let shown: Vec<(&str, &str)> = found
+            .iter()
+            .map(|stop| (stop.name.as_str(), stop.stop_id.as_str()))
+            .collect();
+        // Two platforms named Viru stay apart.
+        assert_eq!(
+            shown,
+            [("Kadriorg", "10011-1"), ("Kaubamaja", "10002-1"), ("Viru", "10001-1"), ("Viru", "10001-2")]
+        );
+        assert!(found.iter().all(|stop| stop.distance.is_none()));
+    }
+
+    #[test]
+    fn a_favourite_the_stops_feed_dropped_is_skipped() {
+        let conn = test_fixtures::db();
+        let found = stops_by_id(&conn, &ids(&["99999-9", "10001-1"]), None).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].stop_id, "10001-1");
     }
 
     // --- timetables -------------------------------------------------------

@@ -14,6 +14,9 @@ pub struct TransitData {
 
     pub stops_radius: Vec<StopRadius>,
 
+    /// The user's favourite stops that the stops feed has, nearest first.
+    pub favourite_stops: Vec<StopRadius>,
+
     /// Timetables of the nearby stops, loaded from the database as stops come
     /// into range.
     pub timetables: StopTimetables,

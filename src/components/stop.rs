@@ -23,6 +23,17 @@ use crate::{
 /// uses for its `valid_from` / `valid_to` day numbers.
 const FEED_DAY_EPOCH_OFFSET: i32 = 719_163;
 
+/// The star of a favourite stop.
+const FAVOURITE_COLOR: Color = Color::from_rgb(0xe8, 0xa3, 0x00);
+
+/// The stop's name, with its distance when the user's location is known.
+fn heading(stop: &StopRadius) -> String {
+    match stop.distance {
+        Some(distance) => format!("{} - {distance}m", stop.name),
+        None => stop.name.clone(),
+    }
+}
+
 /// How many upcoming scheduled departures a row shows.
 const DISPLAYED_SCHEDULED_TIMES: usize = 5;
 
@@ -67,6 +78,7 @@ impl Component for StopComponent {
         let depot_destinations = radio.slice(DataChannel::StopsUpdate, |s| {
             &s.transit_data.depot_destinations
         });
+        let mut favourites = radio.slice_mut(DataChannel::FavouritesUpdate, |s| &mut s.favourites);
         let mut open = use_state(|| true);
         let mut animation = use_animation(|conf| {
             conf.on_creation(OnCreation::Finish);
@@ -116,6 +128,25 @@ impl Component for StopComponent {
         log_first_rows(&rows);
         let stop_name = self.stop.name.clone();
         let stop_id = self.stop.stop_id.clone();
+        let is_favourite = favourites.read().contains(&self.stop.stop_id);
+        let toggle_favourite = {
+            let stop_name = stop_name.clone();
+            let stop_id = stop_id.clone();
+            move |_| {
+                let updated = crate::utils::favourites::toggled(&favourites.peek(), &stop_id);
+                log::info!(
+                    "{} favourite {stop_name} ({stop_id})",
+                    if updated.contains(&stop_id) { "Added" } else { "Removed" }
+                );
+                favourites.set(updated.clone());
+                blocking::unblock(move || {
+                    if let Err(e) = crate::utils::favourites::save(&updated) {
+                        log::error!("Could not save the favourites: {e}");
+                    }
+                })
+                .detach();
+            }
+        };
 
         rect()
             .width(Size::Fill)
@@ -170,10 +201,7 @@ impl Component for StopComponent {
                                                     .color(text_primary)
                                                     .font_size(20.0)
                                                     .max_lines(1)
-                                                    .text(format!(
-                                                        "{} - {}m",
-                                                        self.stop.name, self.stop.distance
-                                                    )),
+                                                    .text(heading(&self.stop)),
                                             ),
                                     ),
                             )
@@ -184,8 +212,12 @@ impl Component for StopComponent {
                                     .height(Size::px(35.0))
                                     .padding(4.0)
                                     .center()
+                                    .on_press(toggle_favourite)
                                     .child(
                                         SvgViewer::new(lucide::star())
+                                            .maybe(is_favourite, |star| {
+                                                star.fill(FAVOURITE_COLOR).stroke(FAVOURITE_COLOR)
+                                            })
                                             .width(Size::Fill)
                                             .height(Size::Fill),
                                     ),
