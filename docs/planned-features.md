@@ -1,6 +1,6 @@
 # Planned features
 
-The trip view is built; favourites and search aren't yet. Each section lists what has been decided, what's still open,
+The trip view and favourites are built; search isn't yet. Each section lists what has been decided, what's still open,
 and the expected results on the test network in [`testdata/`](../testdata/README.md),
 ready to become tests.
 
@@ -80,25 +80,30 @@ Wednesday is day 20789. Delays come from `testdata/departures.txt`.
 
 ## Favourites
 
+Built.
+
 ### Decided
 
-- Wanted. Not designed yet.
-- Store them in a small file in the app's **data** directory, not the cache directory,
-  because Android and cleanup tools clear caches.
-- The stop header already shows a star icon (`StopComponent`) that isn't wired up yet.
-
-### Open questions
-
-1. What can be favourited: a stop, or a route at a stop?
-2. Where favourites appear: pinned at the top of the nearby list, on a separate page,
-   or both? Do they show even when you're out of range?
-3. Order: by distance, or user-defined?
+- **What:** a stop, meaning one platform by stop id (for example `10001-1`). Stop names
+  repeat across platforms: 10001-2 is also "Viru".
+- **Star:** the star in a stop's header adds or removes it, on either tab. It is filled
+  for a favourite.
+- **Where:** a Favourites tab in a bottom bar, next to the Nearby tab (the main page).
+  The main page is unchanged apart from the filled stars.
+- **Tab content:** the same stop cards as the main page, with live rows and trip drawers,
+  wherever the user is. Nearest first. Without a location the cards show no distance and
+  go by name.
+- **Storage:** `favourites.txt` in the app's **data** directory, one stop id per line in
+  the order added. Not the cache directory, because Android and cleanup tools clear caches.
+- **A favourite missing from a newer `stops.txt`:** it is kept in the file in case it
+  comes back, not shown, and a warning goes to the log.
 
 ### Test network notes
 
-- Favourites are identified by stop ID (for example `10001-1`). Stop names repeat across
-  platforms: 10001-2 is also "Viru".
-- A favourite whose stop disappears from a newer `stops.txt` has to be handled.
+- Covered by tests in `db.rs`, `use_stops.rs` and `use_departures.rs`:
+  - Kadriorg (10011-1) is out of range of the centre but is still found;
+  - Viru's two platforms stay apart;
+  - an unknown id is skipped.
 
 ## Stop search
 

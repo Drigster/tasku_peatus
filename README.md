@@ -46,6 +46,10 @@ from info up, and warnings and errors from its dependencies, also go to a log fi
 session in `logs/` in the cache directory; the last 5 sessions are kept. The logs page
 (the icon in the top bar) shows the current session's file.
 
+Favourite stops are kept in `favourites.txt` in the app's data directory
+(`~/.local/share/tasku_peatus/` on Linux, the app's files directory on Android), one stop
+id per line.
+
 ### Features
 
 | Feature | Effect |
