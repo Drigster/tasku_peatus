@@ -1,0 +1,539 @@
+//! The timetable database: stops from `stops.txt` and trips from `routes.txt`,
+//! stored in SQLite so the app reads only what it shows.
+//!
+//! The layout keeps whole trips (like GTFS): a route variant has an ordered
+//! list of stops, each trip of a variant has one time per stop. Departure rows
+//! query the trips passing one stop; the planned trip view will follow one
+//! trip along its stops.
+//!
+//! The two feeds are downloaded and replaced independently, each in one
+//! transaction, so readers see either the old or the new data, never a mix.
+//! WAL mode lets them keep reading while an import runs.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use geo::{Distance, Haversine, Point};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+
+use crate::utils::{
+    preferences::app_cache_dir,
+    transit::parsers::{
+        routes::{DEPOT_DESTINATION_KEY, RouteType},
+        stops::StopRadius,
+    },
+};
+
+/// Bump on any change to [`SCHEMA`]. A database with another version is
+/// emptied and rebuilt, and the next start downloads both feeds again.
+pub const SCHEMA_VERSION: i32 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE meta (
+    feed TEXT PRIMARY KEY,
+    cached_at INTEGER NOT NULL
+);
+CREATE TABLE stops (
+    id TEXT PRIMARY KEY,
+    siri_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL
+);
+CREATE INDEX stops_lat_lon ON stops(lat, lon);
+CREATE TABLE variants (
+    id INTEGER PRIMARY KEY,
+    transport TEXT NOT NULL,
+    route_num TEXT NOT NULL,
+    route_key TEXT NOT NULL,
+    route_name TEXT NOT NULL,
+    destination_key TEXT NOT NULL,
+    destination_name TEXT NOT NULL,
+    is_night INTEGER NOT NULL
+);
+CREATE TABLE variant_stops (
+    variant_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    stop_id TEXT NOT NULL,
+    PRIMARY KEY (variant_id, seq)
+) WITHOUT ROWID;
+CREATE INDEX variant_stops_stop ON variant_stops(stop_id);
+CREATE TABLE special_days (
+    variant_id INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    weekday INTEGER NOT NULL,
+    PRIMARY KEY (variant_id, day)
+) WITHOUT ROWID;
+CREATE TABLE trips (
+    id INTEGER PRIMARY KEY,
+    variant_id INTEGER NOT NULL,
+    weekdays INTEGER NOT NULL,
+    valid_from INTEGER NOT NULL,
+    valid_to INTEGER NOT NULL
+);
+CREATE INDEX trips_variant ON trips(variant_id);
+CREATE TABLE stop_times (
+    trip_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    minute INTEGER NOT NULL,
+    PRIMARY KEY (trip_id, seq)
+) WITHOUT ROWID;
+";
+
+/// Every table [`SCHEMA`] creates, and any a previous version did.
+const TABLES: [&str; 7] = [
+    "meta",
+    "stops",
+    "variants",
+    "variant_stops",
+    "special_days",
+    "trips",
+    "stop_times",
+];
+
+/// One of the two downloaded files.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Feed {
+    Stops,
+    Routes,
+}
+
+impl Feed {
+    fn name(self) -> &'static str {
+        match self {
+            Feed::Stops => "stops",
+            Feed::Routes => "routes",
+        }
+    }
+
+    /// The tables holding this feed's data, emptied before an import.
+    fn tables(self) -> &'static [&'static str] {
+        match self {
+            Feed::Stops => &["stops"],
+            Feed::Routes => &[
+                "variants",
+                "variant_stops",
+                "special_days",
+                "trips",
+                "stop_times",
+            ],
+        }
+    }
+}
+
+/// One timetabled departure from a stop on a given service day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimetableEntry {
+    pub route_type: RouteType,
+    /// Minutes after midnight of the service day; past midnight keeps counting
+    /// (00:04 is 1444), matching the live feed.
+    pub minute: u32,
+    pub destination_name: String,
+    pub to_depot: bool,
+}
+
+pub fn path() -> PathBuf {
+    app_cache_dir().join("timetables.sqlite")
+}
+
+/// Opens the database at `path`, creating it or rebuilding it on a schema
+/// version change.
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    // Readers keep reading the old data while an import writes the new.
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    // The data can always be downloaded again, so a lost last transaction
+    // after a power cut is fine; NORMAL skips an fsync per commit.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    ensure_schema(&mut conn)?;
+    Ok(conn)
+}
+
+/// Opens an existing database for reading, without the schema check and
+/// setup [`open`] does (which takes a write lock): for the app's queries once
+/// a refresh has opened it.
+pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    Ok(conn)
+}
+
+#[cfg(test)]
+pub fn open_in_memory() -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open_in_memory()?;
+    ensure_schema(&mut conn)?;
+    Ok(conn)
+}
+
+fn ensure_schema(conn: &mut Connection) -> rusqlite::Result<()> {
+    // Immediate, so two connections opening a new file at once don't both
+    // try to create the tables.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != SCHEMA_VERSION {
+        if version != 0 {
+            log::info!("Timetable database is version {version}, rebuilding as {SCHEMA_VERSION}");
+        }
+        for table in TABLES {
+            tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
+        }
+        tx.execute_batch(SCHEMA)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    tx.commit()
+}
+
+/// When `feed` was last imported, or `None` if it never was.
+pub fn cached_at(conn: &Connection, feed: Feed) -> rusqlite::Result<Option<DateTime<Utc>>> {
+    let timestamp: Option<i64> = conn
+        .query_row(
+            "SELECT cached_at FROM meta WHERE feed = ?1",
+            [feed.name()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(timestamp.and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)))
+}
+
+/// Replaces `feed`'s data with what `fill` inserts, in one transaction: if
+/// `fill` fails, the previous data stays as it was.
+pub fn replace_feed(
+    conn: &mut Connection,
+    feed: Feed,
+    fill: impl FnOnce(&Transaction) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for table in feed.tables() {
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+    fill(&tx)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (feed, cached_at) VALUES (?1, ?2)",
+        params![feed.name(), Utc::now().timestamp()],
+    )?;
+    tx.commit()
+}
+
+/// Served stops within `radius_meters` of a point, nearest first.
+pub fn stops_near(
+    conn: &Connection,
+    lat: f64,
+    lon: f64,
+    radius_meters: f64,
+) -> rusqlite::Result<Vec<StopRadius>> {
+    // A bounding box narrows it down through the index, then the exact
+    // distance decides. The margin covers the box's flat-earth approximation.
+    let lat_delta = meters_to_degrees_lat(radius_meters + 5.0);
+    let lon_delta = meters_to_degrees_lon(radius_meters + 5.0, lat);
+    let center = Point::new(lon, lat);
+
+    // stops.txt lists every stop ever defined, including temporary and
+    // retired ones; about two thirds appear in no route, so they'd only show
+    // "No departures".
+    let mut statement = conn.prepare_cached(
+        "SELECT id, siri_id, name, lat, lon FROM stops
+         WHERE lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
+           AND trim(id) != ''
+           AND EXISTS (SELECT 1 FROM variant_stops WHERE variant_stops.stop_id = stops.id)",
+    )?;
+    let rows = statement.query_map(
+        params![lat - lat_delta, lat + lat_delta, lon - lon_delta, lon + lon_delta],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, f64>(4)?,
+            ))
+        },
+    )?;
+
+    let mut stops = Vec::new();
+    for row in rows {
+        let (stop_id, siri_id, name, stop_lat, stop_lon) = row?;
+        let distance = Haversine.distance(center, Point::new(stop_lon, stop_lat));
+        if distance > radius_meters {
+            continue;
+        }
+        stops.push(StopRadius {
+            stop_id,
+            siri_id,
+            name,
+            distance: distance as u64,
+        });
+    }
+    stops.sort_by(|a, b| a.distance.cmp(&b.distance).then(a.stop_id.cmp(&b.stop_id)));
+    Ok(stops)
+}
+
+/// Every timetabled departure from `stop_id` on service day `day` (a feed day
+/// number) whose calendar weekday is `weekday` (1 = Monday … 7 = Sunday),
+/// ordered by minute.
+///
+/// A variant's special days can swap in another weekday's timetable (holidays
+/// running the Sunday one) or take it out of service (weekday 0, which no
+/// trip's weekday bits include).
+pub fn stop_timetable(
+    conn: &Connection,
+    stop_id: &str,
+    day: u32,
+    weekday: u8,
+) -> rusqlite::Result<Vec<TimetableEntry>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT v.transport, v.route_num, v.destination_name, v.destination_key, st.minute
+         FROM variant_stops vs
+         JOIN variants v ON v.id = vs.variant_id
+         JOIN trips t ON t.variant_id = vs.variant_id
+         JOIN stop_times st ON st.trip_id = t.id AND st.seq = vs.seq
+         LEFT JOIN special_days sd ON sd.variant_id = v.id AND sd.day = ?2
+         WHERE vs.stop_id = ?1
+           AND t.valid_from <= ?2 AND (t.valid_to = 0 OR t.valid_to >= ?2)
+           AND (t.weekdays >> COALESCE(sd.weekday, ?3)) & 1 = 1
+         ORDER BY st.minute, v.id",
+    )?;
+    let rows = statement.query_map(params![stop_id, day, weekday], |row| {
+        let destination_key: String = row.get(3)?;
+        Ok(TimetableEntry {
+            route_type: RouteType::from((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            destination_name: row.get(2)?,
+            to_depot: destination_key == DEPOT_DESTINATION_KEY,
+            minute: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Destination names of every depot run. The live feed reports a destination
+/// name but no destination key, so this is how a live-only departure is
+/// recognised as a depot run.
+pub fn depot_destinations(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut statement = conn
+        .prepare_cached("SELECT DISTINCT destination_name FROM variants WHERE destination_key = ?1")?;
+    let rows = statement.query_map([DEPOT_DESTINATION_KEY], |row| row.get(0))?;
+    rows.collect()
+}
+
+fn meters_to_degrees_lat(meters: f64) -> f64 {
+    meters / 111_320.0
+}
+
+fn meters_to_degrees_lon(meters: f64, latitude_deg: f64) -> f64 {
+    let lat_rad = latitude_deg.to_radians();
+    meters / (111_320.0 * lat_rad.cos())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::{self, CENTER, HOLIDAY_GROUP_1, SATURDAY, WEDNESDAY};
+
+    fn minutes(entries: &[TimetableEntry], route_type: &RouteType) -> Vec<u32> {
+        entries
+            .iter()
+            .filter(|entry| &entry.route_type == route_type)
+            .map(|entry| entry.minute)
+            .collect()
+    }
+
+    fn bus(number: &str) -> RouteType {
+        RouteType::Bus(number.into())
+    }
+
+    // --- nearby stops ----------------------------------------------------
+
+    #[test]
+    fn stops_near_are_served_ones_nearest_first() {
+        let conn = test_fixtures::db();
+        let found = stops_near(&conn, CENTER.0, CENTER.1, 150.0).unwrap();
+
+        let ids: Vec<&str> = found.iter().map(|stop| stop.stop_id.as_str()).collect();
+        // 10003-1 (28 m) and area aK1 (111 m) are close but have no routes;
+        // 10004-1 is 300 m away.
+        assert_eq!(ids, ["10001-1", "10001-2", "10002-1"]);
+
+        let distances: Vec<u64> = found.iter().map(|stop| stop.distance).collect();
+        assert_eq!(distances[0], 0);
+        assert!((43..=46).contains(&distances[1]), "{distances:?}");
+        assert!((110..=113).contains(&distances[2]), "{distances:?}");
+        assert_eq!(found[2].siri_id, "1003");
+        assert_eq!(found[2].name, "Kaubamaja");
+        // The name carried over from the row above in stops.txt.
+        assert_eq!(found[1].name, "Viru");
+    }
+
+    #[test]
+    fn a_wider_radius_reaches_further_stops() {
+        let conn = test_fixtures::db();
+        let found = stops_near(&conn, CENTER.0, CENTER.1, 350.0).unwrap();
+        assert_eq!(found.last().unwrap().stop_id, "10004-1");
+    }
+
+    #[test]
+    fn nothing_near_a_point_far_from_every_stop() {
+        let conn = test_fixtures::db();
+        assert!(stops_near(&conn, 58.0, 26.0, 150.0).unwrap().is_empty());
+    }
+
+    // --- timetables -------------------------------------------------------
+
+    #[test]
+    fn a_stop_timetable_has_that_days_trips_in_order() {
+        let conn = test_fixtures::db();
+        let viru = stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap();
+
+        // Bus 5: main variant 480, 510, 900, 1430; short variant 495; depot
+        // run 1300. Weekend-only 540 is not there.
+        assert_eq!(minutes(&viru, &bus("5")), [480, 495, 510, 900, 1300, 1430]);
+        // The expired 485 tram trip (valid to day 20005) is filtered out.
+        assert_eq!(minutes(&viru, &RouteType::Tram("T1".into())), [470, 500]);
+        assert!(viru.windows(2).all(|pair| pair[0].minute <= pair[1].minute));
+
+        let depot = viru.iter().find(|entry| entry.minute == 1300).unwrap();
+        assert!(depot.to_depot);
+        assert_eq!(depot.destination_name, "Pärnu mnt depoo");
+        assert!(!viru.iter().find(|entry| entry.minute == 480).unwrap().to_depot);
+    }
+
+    #[test]
+    fn odd_weekday_sets_run_on_exactly_their_days() {
+        let conn = test_fixtures::db();
+        let trol = RouteType::Trol("3".into());
+        // 700 weekends, 720 Monday to Friday, 730 Monday to Thursday, 800 daily.
+        let on = |day: u32, weekday: u8| {
+            minutes(&stop_timetable(&conn, "10001-1", day, weekday).unwrap(), &trol)
+        };
+        assert_eq!(on(WEDNESDAY, 3), [720, 730, 800]);
+        assert_eq!(on(WEDNESDAY + 2, 5), [720, 800]);
+        assert_eq!(on(SATURDAY, 6), [700, 800]);
+    }
+
+    #[test]
+    fn special_days_apply_per_variant() {
+        let conn = test_fixtures::db();
+        // Thursday 24 December, in group 1: bus 5 runs the Sunday timetable,
+        // the tram too, trolleybus 3 doesn't run.
+        let viru = stop_timetable(&conn, "10001-1", HOLIDAY_GROUP_1, 4).unwrap();
+        assert_eq!(minutes(&viru, &bus("5")), [540, 1300, 1430]);
+        assert_eq!(minutes(&viru, &RouteType::Tram("T1".into())), [610]);
+        assert!(minutes(&viru, &RouteType::Trol("3".into())).is_empty());
+        // Bus 9 has no special days, so it runs as on any Thursday.
+        assert_eq!(minutes(&viru, &bus("9")), [600, 615, 660, 675]);
+    }
+
+    #[test]
+    fn a_loop_passes_its_first_stop_twice() {
+        let conn = test_fixtures::db();
+        let viru = stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap();
+        assert_eq!(minutes(&viru, &bus("9")), [600, 615, 660, 675]);
+    }
+
+    #[test]
+    fn times_after_midnight_belong_to_the_service_day() {
+        let conn = test_fixtures::db();
+        // Bus 5 arrives at Kadriorg at 492, 522, 914 and, after midnight,
+        // 1444; its return variant leaves from there at 600 and 660.
+        let kadriorg = stop_timetable(&conn, "10011-1", WEDNESDAY, 3).unwrap();
+        assert_eq!(
+            minutes(&kadriorg, &bus("5")),
+            [492, 522, 600, 660, 914, 1444]
+        );
+    }
+
+    #[test]
+    fn depot_destinations_come_from_depot_runs_only() {
+        let conn = test_fixtures::db();
+        assert_eq!(
+            depot_destinations(&conn).unwrap(),
+            HashSet::from(["Pärnu mnt depoo".to_string()])
+        );
+    }
+
+    // --- imports and the schema ------------------------------------------
+
+    #[test]
+    fn imports_record_when_they_ran() {
+        let conn = test_fixtures::db();
+        let now = Utc::now();
+        for feed in [Feed::Stops, Feed::Routes] {
+            let cached_at = cached_at(&conn, feed).unwrap().expect("imported");
+            assert!((now - cached_at).num_seconds().abs() < 60);
+        }
+        let empty = open_in_memory().unwrap();
+        assert_eq!(cached_at(&empty, Feed::Stops).unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_import_keeps_the_previous_data() {
+        let mut conn = test_fixtures::db();
+        let before = cached_at(&conn, Feed::Routes).unwrap();
+
+        let result = replace_feed(&mut conn, Feed::Routes, |tx| {
+            tx.execute("INSERT INTO trips VALUES (999999, 1, 127, 0, 0)", [])?;
+            Err(rusqlite::Error::InvalidQuery)
+        });
+        assert!(result.is_err());
+
+        assert_eq!(cached_at(&conn, Feed::Routes).unwrap(), before);
+        let viru = stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap();
+        assert!(!viru.is_empty(), "the old routes are still there");
+    }
+
+    #[test]
+    fn replacing_a_feed_leaves_the_other_alone() {
+        let mut conn = test_fixtures::db();
+        replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+
+        assert!(stops_near(&conn, CENTER.0, CENTER.1, 150.0).unwrap().is_empty());
+        assert!(!stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reader_sees_imported_data_but_never_creates_a_file() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_reader_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+
+        assert!(open_reader(&file).is_err());
+        assert!(!file.exists());
+
+        let mut conn = open(&file).unwrap();
+        replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+        let reader = open_reader(&file).unwrap();
+        assert!(cached_at(&reader, Feed::Stops).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_schema_version_is_rebuilt_empty() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_schema_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+
+        {
+            let mut conn = open(&file).unwrap();
+            replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+            assert!(cached_at(&conn, Feed::Stops).unwrap().is_some());
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+
+        let conn = open(&file).unwrap();
+        assert_eq!(cached_at(&conn, Feed::Stops).unwrap(), None);
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

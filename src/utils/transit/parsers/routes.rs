@@ -1,12 +1,14 @@
 use freya::prelude::{Bytes, Color};
-use revision::revisioned;
+use rusqlite::{Connection, Transaction, params};
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf};
 
 use crate::utils::{
-    preferences::app_cache_dir,
     text_utils::parse_csv_line,
-    transit::cache::{self, LoadError},
+    transit::{
+        cache::{self, LoadError},
+        db::{self, Feed},
+    },
 };
 
 static ROUTES_URL: &str = "https://transport.tallinn.ee/data/routes.txt";
@@ -58,7 +60,6 @@ struct ExplodedTimes {
     times: Vec<Vec<i32>>,
 }
 
-#[revisioned(revision = 2)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum RouteType {
     Metro(String),
@@ -205,102 +206,20 @@ impl RouteType {
 /// line. Derived from the trailing segment of the raw route type, e.g. "b-dp".
 pub const DEPOT_DESTINATION_KEY: &str = "dp";
 
-//                        StopId
-pub type Routes = HashMap<String, Vec<Route>>;
-
-#[revisioned(revision = 5)]
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Route {
-    pub route_type: RouteType,
-    pub weekdays_times: HashMap<Weekdays, Vec<WeekdaysTime>>,
-    pub route_name: String,
-    pub route_key: String,
-    pub destination_key: String,
-    pub destination_name: String,
-    pub is_night: bool,
-    /// Days (feed day numbers) on which the route runs another weekday's
-    /// timetable, typically public holidays running the Sunday one. A weekday
-    /// of 0 means the route does not run that day.
-    #[revision(start = 5)]
-    pub special_weekdays: HashMap<u32, u8>,
-}
-
-impl Route {
-    /// The weekday (1 = Monday … 7 = Sunday) whose timetable applies on `day`,
-    /// or `None` when the route does not run that day.
-    pub fn effective_weekday(&self, day: u32, calendar_weekday: u8) -> Option<u8> {
-        match self.special_weekdays.get(&day) {
-            Some(0) => None,
-            Some(&weekday) => Some(weekday),
-            None => Some(calendar_weekday),
-        }
-    }
-}
-
-#[revisioned(revision = 1)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-pub enum Weekdays {
-    Workdays,
-    Weekends,
-    Saturday,
-    Sunday,
-    All,
-    Other(u8),
-}
-
-impl Weekdays {
-    pub fn is_nth_day(&self, n: u8) -> bool {
-        if n == 0 || n > 7 {
-            return false;
-        }
-
-        match self {
-            Weekdays::Workdays => n < 6,
-            Weekdays::Weekends => n >= 6,
-            Weekdays::Saturday => n == 6,
-            Weekdays::Sunday => n == 7,
-            Weekdays::All => true,
-            Weekdays::Other(day) => *day == n,
-        }
-    }
-}
-
-#[revisioned(revision = 1)]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct WeekdaysTime {
-    pub times: u32,
-    pub valid_from: u32,
-    pub valid_to: u32,
-}
-
-impl WeekdaysTime {
-    /// Total order used to line buckets up against each other. Leading with
-    /// `times` keeps a bucket sorted by time, which `StopComponent` relies on.
-    fn sort_key(&self) -> (u32, u32, u32) {
-        (self.times, self.valid_from, self.valid_to)
-    }
-}
-
-/// Loads the routes from the server, or the cache when it is up to date or the
-/// server cannot be reached. See [`cache::load`].
-pub async fn get_routes() -> Result<Routes, LoadError> {
-    blocking::unblock(|| {
-        cache::load(
-            "routes",
-            ROUTES_URL,
-            "RouteNum;",
-            &get_routes_file_path(),
-            &get_routes_last_modified_file_path(),
-            |body| convert_route(parse_routes(body)),
-        )
+/// Brings the routes in the database at `db_path` up to date with the server.
+/// See [`cache::refresh`].
+pub async fn refresh_routes(db_path: PathBuf) -> Result<cache::Refreshed, LoadError> {
+    blocking::unblock(move || {
+        cache::refresh(Feed::Routes, ROUTES_URL, "RouteNum;", &db_path, import_routes)
     })
     .await
 }
 
-/// Parses a `routes.txt` body into the per-stop routes the cache stores.
-#[cfg(test)]
-pub(crate) fn routes_from_feed(data: String) -> Routes {
-    convert_route(parse_routes(data))
+/// Parses a `routes.txt` body and replaces the routes in the database with it.
+pub(crate) fn import_routes(conn: &mut Connection, body: String) -> Result<(), LoadError> {
+    let parsed = parse_routes(body);
+    db::replace_feed(conn, Feed::Routes, |tx| insert_routes(tx, &parsed))?;
+    Ok(())
 }
 
 fn parse_routes(data: String) -> ParsedRoutes {
@@ -504,287 +423,95 @@ fn resolve_special_weekdays(
         .collect()
 }
 
-pub fn get_routes_file_path() -> PathBuf {
-    app_cache_dir().join("routes.dat")
+/// Bit `n` set for each weekday `n` (1 = Monday … 7 = Sunday) in a feed
+/// weekday string such as "12345" or "67". Other characters are ignored.
+fn weekday_bits(weekdays: &str) -> u8 {
+    weekdays
+        .chars()
+        .filter_map(|day| day.to_digit(10))
+        .filter(|day| (1..=7).contains(day))
+        .fold(0, |bits, day| bits | 1 << day)
 }
 
-pub fn get_routes_last_modified_file_path() -> PathBuf {
-    app_cache_dir().join("routes_last_modified.dat")
-}
+/// Inserts every route variant of `parsed` with its stops, special days and
+/// trips. A variant is one `routes.txt` row; each column of its times table
+/// is one trip, with a time at each stop it serves.
+fn insert_routes(tx: &Transaction, parsed: &ParsedRoutes) -> rusqlite::Result<()> {
+    let mut insert_variant = tx.prepare(
+        "INSERT INTO variants (id, transport, route_num, route_key, route_name,
+                               destination_key, destination_name, is_night)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    let mut insert_variant_stop =
+        tx.prepare("INSERT INTO variant_stops (variant_id, seq, stop_id) VALUES (?1, ?2, ?3)")?;
+    let mut insert_special_day =
+        tx.prepare("INSERT INTO special_days (variant_id, day, weekday) VALUES (?1, ?2, ?3)")?;
+    let mut insert_trip = tx.prepare(
+        "INSERT INTO trips (id, variant_id, weekdays, valid_from, valid_to)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let mut insert_stop_time =
+        tx.prepare("INSERT INTO stop_times (trip_id, seq, minute) VALUES (?1, ?2, ?3)")?;
 
-/// Per-trip data that is identical for every stop along a route.
-///
-/// Only `ExplodedTimes::times[stop][trip]` varies with the stop, so the weekday
-/// classification and validity window are resolved once per trip instead of
-/// once per (stop, trip) pair.
-struct Trip<'a> {
-    weekday: Option<Weekdays>,
-    raw_weekdays: &'a str,
-    valid_from: u32,
-    valid_to: u32,
-}
-
-fn convert_route(parsed: ParsedRoutes) -> Routes {
-    let mut converted_routes: Routes = HashMap::new();
-
-    for route in parsed.routes {
-        // All route-level, so compute once rather than once per stop served.
-        let route_type = RouteType::from((route.transport.clone(), route.route_num.clone()));
+    let mut trip_id: i64 = 0;
+    for (index, route) in parsed.routes.iter().enumerate() {
+        let variant_id = index as i64 + 1;
         let destination_key = route
             .route_type
-            .split("-")
-            .last()
-            .unwrap_or(&route.route_type)
-            .to_string();
+            .rsplit('-')
+            .next()
+            .unwrap_or(&route.route_type);
         let destination_name = route
             .route_name
-            .split(" - ")
-            .last()
-            .unwrap_or(&route.route_name)
-            .to_string();
+            .rsplit(" - ")
+            .next()
+            .unwrap_or(&route.route_name);
         let is_night = route.route_name.starts_with("ÖÖ");
-        let special_weekdays =
-            resolve_special_weekdays(&route.special_dates, &parsed.special_date_groups);
 
-        let trips: Vec<Trip> = match route.times {
-            Some(ref times) => times
-                .weekdays
-                .iter()
-                .enumerate()
-                .map(|(j, weekdays)| {
-                    let weekday = match weekdays.as_str() {
-                        "1234567" => Some(Weekdays::All),
-                        "12345" => Some(Weekdays::Workdays),
-                        "67" => Some(Weekdays::Weekends),
-                        "6" => Some(Weekdays::Saturday),
-                        "7" => Some(Weekdays::Sunday),
-                        _ => {
-                            log::trace!("Unknown weekday: {weekdays}");
-                            None
-                        }
-                    };
-
-                    Trip {
-                        weekday,
-                        raw_weekdays: weekdays.as_str(),
-                        valid_from: times.valid_from[j] as u32,
-                        valid_to: times.valid_to[j] as u32,
-                    }
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-
-        let make_route = |weekdays_times| Route {
-            route_type: route_type.clone(),
-            weekdays_times,
-            destination_name: destination_name.clone(),
-            destination_key: destination_key.clone(),
-            route_name: route.route_name.clone(),
-            route_key: route.route_type.clone(),
+        insert_variant.execute(params![
+            variant_id,
+            route.transport,
+            route.route_num,
+            route.route_type,
+            route.route_name,
+            destination_key,
+            destination_name,
             is_night,
-            special_weekdays: special_weekdays.clone(),
+        ])?;
+        for (seq, stop_id) in route.route_stops.iter().enumerate() {
+            insert_variant_stop.execute(params![variant_id, seq as i64, stop_id])?;
+        }
+        for (day, weekday) in
+            resolve_special_weekdays(&route.special_dates, &parsed.special_date_groups)
+        {
+            insert_special_day.execute(params![variant_id, day, weekday])?;
+        }
+
+        let Some(times) = &route.times else {
+            continue;
         };
-
-        for (i, route_stop) in route.route_stops.iter().enumerate() {
-            let mut weekdays_times: HashMap<Weekdays, Vec<WeekdaysTime>> = HashMap::new();
-
-            if let Some(ref times) = route.times {
-                for (j, trip) in trips.iter().enumerate() {
-                    let dep_times = times.times[i][j];
-                    if dep_times < 0 {
-                        continue;
-                    }
-
-                    let entry = WeekdaysTime {
-                        times: dep_times as u32,
-                        valid_from: trip.valid_from,
-                        valid_to: trip.valid_to,
-                    };
-
-                    match trip.weekday {
-                        Some(ref weekday) => {
-                            weekdays_times
-                                .entry(weekday.clone())
-                                .or_default()
-                                .push(entry);
-                        }
-                        None => {
-                            for day in trip.raw_weekdays.chars() {
-                                let weekday = match day.to_digit(10) {
-                                    Some(6) => Weekdays::Saturday,
-                                    Some(7) => Weekdays::Sunday,
-                                    Some(day) => Weekdays::Other(day as u8),
-                                    None => continue,
-                                };
-                                weekdays_times.entry(weekday).or_default().push(entry);
-                            }
-                        }
-                    }
+        for (trip, weekdays) in times.weekdays.iter().enumerate() {
+            trip_id += 1;
+            insert_trip.execute(params![
+                trip_id,
+                variant_id,
+                weekday_bits(weekdays),
+                times.valid_from[trip],
+                times.valid_to[trip],
+            ])?;
+            for seq in 0..route.route_stops.len() {
+                let Some(&minute) = times.times.get(seq).and_then(|row| row.get(trip)) else {
+                    continue;
+                };
+                if minute < 0 {
+                    continue;
                 }
-            }
-
-            if let Some(stop_routes) = converted_routes.get_mut(route_stop) {
-                let existing = stop_routes.iter_mut().find(|existing| {
-                    existing.destination_key == destination_key && existing.route_type == route_type
-                });
-
-                match existing {
-                    Some(existing) => {
-                        // Variants rarely share the same set of buckets, so
-                        // every incoming bucket is carried over, not just the
-                        // ones the first variant happened to have. Sorting and
-                        // folding buckets together are deferred to one pass at
-                        // the end rather than repeated after every merge.
-                        for (key, incoming) in weekdays_times {
-                            existing
-                                .weekdays_times
-                                .entry(key)
-                                .or_default()
-                                .extend(incoming);
-                        }
-                        for (&day, &weekday) in &special_weekdays {
-                            existing.special_weekdays.entry(day).or_insert(weekday);
-                        }
-                    }
-                    None => stop_routes.push(make_route(weekdays_times)),
-                }
-            } else {
-                converted_routes.insert(route_stop.clone(), vec![make_route(weekdays_times)]);
+                insert_stop_time.execute(params![trip_id, seq as i64, minute])?;
             }
         }
     }
 
-    // `StopComponent` relies on each bucket being ordered by time so it can skip
-    // past departures with a binary search.
-    for stop_routes in converted_routes.values_mut() {
-        for route in stop_routes.iter_mut() {
-            for times in route.weekdays_times.values_mut() {
-                times.sort_unstable_by_key(WeekdaysTime::sort_key);
-            }
-            fold_weekday_buckets(&mut route.weekdays_times);
-        }
-    }
-
-    converted_routes
-}
-
-const WORKDAY_BUCKETS: [Weekdays; 5] = [
-    Weekdays::Other(1),
-    Weekdays::Other(2),
-    Weekdays::Other(3),
-    Weekdays::Other(4),
-    Weekdays::Other(5),
-];
-
-/// Moves departures that several buckets share into the bucket covering all of
-/// them, so a departure running on both weekend days is stored once under
-/// `Weekends` and only what differs stays under `Saturday` / `Sunday`. The
-/// same goes for single workdays into `Workdays`, then for `Workdays` and
-/// `Weekends` into `All`. Buckets must be sorted by `WeekdaysTime::sort_key`
-/// and stay sorted.
-fn fold_weekday_buckets(buckets: &mut HashMap<Weekdays, Vec<WeekdaysTime>>) {
-    fold_common(
-        buckets,
-        &[Weekdays::Saturday, Weekdays::Sunday],
-        Weekdays::Weekends,
-    );
-    fold_common(buckets, &WORKDAY_BUCKETS, Weekdays::Workdays);
-    fold_common(
-        buckets,
-        &[Weekdays::Workdays, Weekdays::Weekends],
-        Weekdays::All,
-    );
-}
-
-fn fold_common<const N: usize>(
-    buckets: &mut HashMap<Weekdays, Vec<WeekdaysTime>>,
-    sources: &[Weekdays; N],
-    target: Weekdays,
-) {
-    // Nothing can be shared unless every source has something, which is the
-    // common case. A route holds only a handful of buckets, so scanning them
-    // is cheaper than hashing every source key just to find one missing.
-    let has = |source: &Weekdays| {
-        buckets
-            .iter()
-            .any(|(key, times)| key == source && !times.is_empty())
-    };
-    if !sources.iter().all(has) {
-        return;
-    }
-    let mut lists = buckets
-        .get_disjoint_mut(sources.each_ref())
-        .map(|list| list.expect("checked above"));
-
-    let common = take_common(&mut lists);
-    if common.is_empty() {
-        return;
-    }
-
-    for source in sources {
-        if buckets.get(source).is_some_and(Vec::is_empty) {
-            buckets.remove(source);
-        }
-    }
-
-    let target = buckets.entry(target).or_default();
-    if target.is_empty() {
-        *target = common;
-    } else {
-        target.extend(common);
-        target.sort_unstable_by_key(WeekdaysTime::sort_key);
-    }
-}
-
-/// Removes the entries present in every list and returns them, in one linear
-/// pass over lists sorted by `WeekdaysTime::sort_key`. The lists are compacted
-/// in place and stay sorted. Duplicates are matched one to one, so an entry
-/// listed twice in each list is taken twice.
-fn take_common<const N: usize>(lists: &mut [&mut Vec<WeekdaysTime>; N]) -> Vec<WeekdaysTime> {
-    let mut read = [0usize; N];
-    let mut write = [0usize; N];
-    let mut common = Vec::new();
-
-    'scan: loop {
-        // Every list's next entry is a candidate; only the largest can be in
-        // all of them, so the others are kept as they are skipped.
-        let mut target = (0, 0, 0);
-        for (list, &read) in lists.iter().zip(&read) {
-            let Some(time) = list.get(read) else {
-                break 'scan;
-            };
-            target = target.max(time.sort_key());
-        }
-
-        let mut all_match = true;
-        for ((list, read), write) in lists.iter_mut().zip(&mut read).zip(&mut write) {
-            while list.get(*read).is_some_and(|time| time.sort_key() < target) {
-                list[*write] = list[*read];
-                *write += 1;
-                *read += 1;
-            }
-            match list.get(*read) {
-                Some(time) if time.sort_key() == target => {}
-                Some(_) => all_match = false,
-                None => break 'scan,
-            }
-        }
-
-        if all_match {
-            common.push(lists[0][read[0]]);
-            for read in &mut read {
-                *read += 1;
-            }
-        }
-    }
-
-    for ((list, &read), &write) in lists.iter_mut().zip(&read).zip(&write) {
-        list.copy_within(read.., write);
-        list.truncate(write + list.len() - read);
-    }
-
-    common
+    Ok(())
 }
 
 fn parse_i32_lossy(token: &str, malformed_tokens: &mut Vec<String>) -> i32 {
@@ -1005,37 +732,29 @@ fn explode_times(encoded_times: &str) -> ExplodedTimes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revision::{from_slice, to_vec};
+    use std::collections::BTreeMap;
 
     use crate::test_fixtures::{self, ROUTES_REAL_EXCERPT_TXT, ROUTES_TXT};
 
-    fn wt(times: u32) -> WeekdaysTime {
-        WeekdaysTime {
-            times,
-            valid_from: 20000,
-            valid_to: 0,
-        }
+    /// The id of the variant with this route number and raw route type.
+    fn variant_id(conn: &Connection, route_num: &str, route_key: &str) -> i64 {
+        conn.query_row(
+            "SELECT id FROM variants WHERE route_num = ?1 AND route_key = ?2",
+            [route_num, route_key],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|e| panic!("variant {route_num} {route_key}: {e}"))
     }
 
-    fn minutes(list: &[WeekdaysTime]) -> Vec<u32> {
-        list.iter().map(|time| time.times).collect()
-    }
-
-    /// The route at `stop_id` with this type and destination key.
-    fn route<'a>(
-        routes: &'a Routes,
-        stop_id: &str,
-        route_type: &RouteType,
-        key: &str,
-    ) -> &'a Route {
-        routes[stop_id]
-            .iter()
-            .find(|route| &route.route_type == route_type && route.destination_key == key)
-            .unwrap_or_else(|| panic!("{route_type:?} {key} at {stop_id}"))
-    }
-
-    fn bus(number: &str) -> RouteType {
-        RouteType::Bus(number.to_string())
+    fn special_days(conn: &Connection, variant_id: i64) -> BTreeMap<u32, u8> {
+        let mut statement = conn
+            .prepare("SELECT day, weekday FROM special_days WHERE variant_id = ?1")
+            .unwrap();
+        statement
+            .query_map([variant_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     }
 
     fn raw<'a>(parsed: &'a ParsedRoutes, route_num: &str, route_type: &str) -> &'a RawRoute {
@@ -1222,22 +941,25 @@ mod tests {
         assert_eq!(times.times[0], vec![10, 10]);
     }
 
-    // --- per-stop conversion -------------------------------------------
+    // --- import into the database -----------------------------------------
 
     #[test]
-    fn each_stop_gets_one_route_per_type_and_destination() {
-        let routes = test_fixtures::routes();
+    fn each_feed_row_becomes_a_variant_with_its_stops() {
+        let conn = test_fixtures::db();
 
-        let mut at_viru: Vec<(String, String)> = routes["10001-1"]
-            .iter()
-            .map(|route| {
-                (
-                    route.route_type.get_route().to_string(),
-                    route.destination_key.clone(),
-                )
-            })
+        let mut statement = conn
+            .prepare(
+                "SELECT v.route_num, v.destination_key FROM variants v
+                 JOIN variant_stops vs ON vs.variant_id = v.id
+                 WHERE vs.stop_id = '10001-1' ORDER BY 1, 2",
+            )
+            .unwrap();
+        let at_viru: Vec<(String, String)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
             .collect();
-        at_viru.sort();
+        // Bus 9 is a loop and lists Viru twice.
         assert_eq!(
             at_viru,
             [
@@ -1246,168 +968,151 @@ mod tests {
                 ("5", "b1"),
                 ("5", "dp"),
                 ("9", "a"),
+                ("9", "a"),
                 ("T1", "b")
             ]
             .map(|(route, key)| (route.to_string(), key.to_string()))
         );
 
-        let main = route(&routes, "10001-1", &bus("5"), "b");
-        assert_eq!(main.destination_name, "Kadriorg");
-        assert_eq!(main.route_name, "Viru - Kadriorg");
-        assert!(!main.is_night);
+        let (name, destination, night): (String, String, bool) = conn
+            .query_row(
+                "SELECT route_name, destination_name, is_night FROM variants WHERE id = ?1",
+                [variant_id(&conn, "5", "a-b")],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (name.as_str(), destination.as_str(), night),
+            ("Viru - Kadriorg", "Kadriorg", false)
+        );
 
-        let depot = route(&routes, "10001-1", &bus("5"), DEPOT_DESTINATION_KEY);
-        assert_eq!(depot.destination_name, "Pärnu mnt depoo");
+        let depot: String = conn
+            .query_row(
+                "SELECT destination_name FROM variants WHERE id = ?1",
+                [variant_id(&conn, "5", "a-dp")],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(depot, "Pärnu mnt depoo");
 
-        // Every stop a route lists is a key, including the last one.
+        // Every stop a route lists is there, including the last one.
         for stop_id in [
             "10002-1", "10010-1", "10011-1", "10012-1", "10013-1", "10014-1", "10004-1", "10001-2",
         ] {
-            assert!(routes.contains_key(stop_id), "{stop_id}");
+            let served: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM variant_stops WHERE stop_id = ?1)",
+                    [stop_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(served, "{stop_id}");
         }
     }
 
     #[test]
-    fn times_are_bucketed_by_weekday_and_sorted() {
-        let routes = test_fixtures::routes();
+    fn a_trip_keeps_its_time_at_every_stop() {
+        let conn = test_fixtures::db();
+        let variant = variant_id(&conn, "5", "a-b");
 
-        let main = route(&routes, "10001-1", &bus("5"), "b");
-        assert_eq!(
-            minutes(&main.weekdays_times[&Weekdays::Workdays]),
-            vec![480, 510, 900]
-        );
-        assert_eq!(
-            minutes(&main.weekdays_times[&Weekdays::Weekends]),
-            vec![540]
-        );
-        assert_eq!(minutes(&main.weekdays_times[&Weekdays::All]), vec![1430]);
-
-        // Times at later stops come from the same trips.
-        let at_kadriorg = route(&routes, "10011-1", &bus("5"), "b");
-        assert_eq!(
-            minutes(&at_kadriorg.weekdays_times[&Weekdays::Workdays]),
-            vec![492, 522, 914]
-        );
-        assert_eq!(
-            minutes(&at_kadriorg.weekdays_times[&Weekdays::All]),
-            vec![1444]
-        );
-
-        // Validity windows travel with each time.
-        let tram = route(&routes, "10001-1", &RouteType::Tram("T1".into()), "b");
-        let expired = tram.weekdays_times[&Weekdays::Workdays]
-            .iter()
-            .find(|time| time.times == 485)
+        // The first trip of the main variant, stop by stop: what the trip view
+        // will list.
+        let mut statement = conn
+            .prepare(
+                "SELECT vs.stop_id, st.minute FROM stop_times st
+                 JOIN trips t ON t.id = st.trip_id
+                 JOIN variant_stops vs ON vs.variant_id = t.variant_id AND vs.seq = st.seq
+                 WHERE st.trip_id = (SELECT min(id) FROM trips WHERE variant_id = ?1)
+                 ORDER BY st.seq",
+            )
             .unwrap();
-        assert_eq!((expired.valid_from, expired.valid_to), (20000, 20005));
-    }
-
-    #[test]
-    fn shared_times_fold_into_the_wider_bucket() {
-        let routes = test_fixtures::routes();
-        let trol = route(&routes, "10001-1", &RouteType::Trol("3".into()), "b");
-        let buckets = &trol.weekdays_times;
-
-        // 700 ran on Saturday and Sunday, 720 on every workday, 800 on both
-        // workdays and weekends; only 730 (Monday to Thursday) stays split.
-        assert_eq!(minutes(&buckets[&Weekdays::Weekends]), vec![700]);
-        assert_eq!(minutes(&buckets[&Weekdays::Workdays]), vec![720]);
-        assert_eq!(minutes(&buckets[&Weekdays::All]), vec![800]);
-        for day in 1..=4 {
-            assert_eq!(minutes(&buckets[&Weekdays::Other(day)]), vec![730]);
-        }
-        for gone in [Weekdays::Other(5), Weekdays::Saturday, Weekdays::Sunday] {
-            assert!(!buckets.contains_key(&gone), "{gone:?}");
-        }
-    }
-
-    #[test]
-    fn a_stop_visited_twice_gets_both_passes() {
-        let routes = test_fixtures::routes();
-        let ring = route(&routes, "10001-1", &bus("9"), "a");
+        let trip: Vec<(String, u32)> = statement
+            .query_map([variant], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(
-            minutes(&ring.weekdays_times[&Weekdays::All]),
-            vec![600, 615, 660, 675]
+            trip,
+            [
+                ("10001-1", 480),
+                ("10002-1", 482),
+                ("10010-1", 487),
+                ("10011-1", 492)
+            ]
+            .map(|(stop, minute)| (stop.to_string(), minute))
         );
     }
 
     #[test]
-    fn take_common_matches_duplicates_one_to_one() {
-        let mut a = vec![wt(1), wt(2), wt(2), wt(5)];
-        let mut b = vec![wt(2), wt(3), wt(5), wt(5)];
-        let common = take_common(&mut [&mut a, &mut b]);
-
-        assert_eq!(minutes(&common), vec![2, 5]);
-        assert_eq!(minutes(&a), vec![1, 2]);
-        assert_eq!(minutes(&b), vec![3, 5]);
+    fn trips_keep_their_weekdays_and_validity() {
+        let conn = test_fixtures::db();
+        let mut statement = conn
+            .prepare(
+                "SELECT t.weekdays, t.valid_from, t.valid_to FROM trips t
+                 JOIN stop_times st ON st.trip_id = t.id AND st.seq = 0
+                 WHERE t.variant_id = ?1 ORDER BY st.minute",
+            )
+            .unwrap();
+        let tram: Vec<(u8, u32, u32)> = statement
+            .query_map([variant_id(&conn, "T1", "a-b")], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let workdays = weekday_bits("12345");
+        assert_eq!(
+            tram,
+            [
+                (workdays, 20000, 0),
+                (workdays, 20000, 20005),
+                (workdays, 20000, 0),
+                (weekday_bits("6"), 20000, 0),
+                (weekday_bits("7"), 20000, 0),
+            ]
+        );
     }
 
     #[test]
-    fn folding_keeps_target_sorted_when_it_already_has_times() {
-        let mut buckets = HashMap::from([
-            (Weekdays::Saturday, vec![wt(10), wt(30)]),
-            (Weekdays::Sunday, vec![wt(10)]),
-            (Weekdays::Weekends, vec![wt(5), wt(20)]),
-        ]);
-        fold_weekday_buckets(&mut buckets);
-
-        assert_eq!(minutes(&buckets[&Weekdays::Weekends]), vec![5, 10, 20]);
-        assert_eq!(minutes(&buckets[&Weekdays::Saturday]), vec![30]);
-        assert!(!buckets.contains_key(&Weekdays::Sunday));
-    }
-
-    // --- special dates on converted routes ------------------------------
-
-    #[test]
-    fn special_dates_resolve_per_route() {
-        let routes = test_fixtures::routes();
-        let main = route(&routes, "10001-1", &bus("5"), "b");
-        let tram = route(&routes, "10001-1", &RouteType::Tram("T1".into()), "b");
-        let trol = route(&routes, "10001-1", &RouteType::Trol("3".into()), "b");
-        let ring = route(&routes, "10001-1", &bus("9"), "a");
+    fn special_dates_resolve_per_variant() {
+        let conn = test_fixtures::db();
+        let sunday = |days: &[u32]| days.iter().map(|&day| (day, 7)).collect::<BTreeMap<_, _>>();
 
         assert_eq!(
-            main.special_weekdays,
-            HashMap::from([(20811, 7), (20812, 7), (20813, 7), (20820, 7)])
+            special_days(&conn, variant_id(&conn, "5", "a-b")),
+            sunday(&[20811, 20812, 20813, 20820])
         );
         // 20812 is in group 2 first, whose `*` keeps the calendar weekday.
         assert_eq!(
-            tram.special_weekdays,
-            HashMap::from([(20811, 7), (20813, 7), (20820, 7)])
+            special_days(&conn, variant_id(&conn, "T1", "a-b")),
+            sunday(&[20811, 20813, 20820])
         );
         assert_eq!(
-            trol.special_weekdays,
-            HashMap::from([(20811, 0), (20812, 0), (20813, 0), (20820, 0)])
+            special_days(&conn, variant_id(&conn, "3", "a-b")),
+            BTreeMap::from([(20811, 0), (20812, 0), (20813, 0), (20820, 0)])
         );
-        assert!(ring.special_weekdays.is_empty());
-
-        assert_eq!(tram.effective_weekday(20812, 5), Some(5));
-        assert_eq!(tram.effective_weekday(20811, 4), Some(7));
-        assert_eq!(trol.effective_weekday(20811, 4), None);
-        assert_eq!(main.effective_weekday(20789, 3), Some(3));
+        assert!(special_days(&conn, variant_id(&conn, "9", "a-a")).is_empty());
     }
 
-    // --- small types ----------------------------------------------------
+    #[test]
+    fn weekday_strings_become_bits() {
+        assert_eq!(weekday_bits("1234567"), 0b1111_1110);
+        assert_eq!(weekday_bits("12345"), 0b0011_1110);
+        assert_eq!(weekday_bits("67"), 0b1100_0000);
+        assert_eq!(weekday_bits("1234"), 0b0001_1110);
+        assert_eq!(weekday_bits(""), 0);
+        // Bit 0 stays clear: weekday 0 means "does not run".
+        assert_eq!(weekday_bits("0x8"), 0);
+    }
 
     #[test]
-    fn weekday_buckets_cover_the_right_days() {
-        let cases = [
-            (Weekdays::Workdays, [1, 2, 3, 4, 5].as_slice()),
-            (Weekdays::Weekends, &[6, 7]),
-            (Weekdays::Saturday, &[6]),
-            (Weekdays::Sunday, &[7]),
-            (Weekdays::All, &[1, 2, 3, 4, 5, 6, 7]),
-            (Weekdays::Other(3), &[3]),
-        ];
-        for (bucket, days) in cases {
-            for day in 0..=8 {
-                assert_eq!(
-                    bucket.is_nth_day(day),
-                    days.contains(&day),
-                    "{bucket:?} day {day}"
-                );
-            }
-        }
+    fn importing_again_replaces_the_routes() {
+        let mut conn = test_fixtures::db();
+        import_routes(&mut conn, ROUTES_TXT.to_string()).unwrap();
+        let variants: i64 = conn
+            .query_row("SELECT count(*) FROM variants", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(variants, 7);
     }
 
     #[test]
@@ -1439,13 +1144,5 @@ mod tests {
             assert_eq!(route_type, expected);
             assert_eq!(route_type.get_route(), "1");
         }
-    }
-
-    #[test]
-    fn routes_survive_the_cache_round_trip() {
-        let routes = test_fixtures::routes();
-        let bytes = to_vec(&routes).unwrap();
-        let decoded: Routes = from_slice(&bytes).unwrap();
-        assert_eq!(decoded, routes);
     }
 }

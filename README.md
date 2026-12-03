@@ -6,8 +6,10 @@ Upcoming public transport departures from the stops around you in Tallinn, built
 ## How it works
 
 1. **Timetables.** `stops.txt` and `routes.txt` from
-   [transport.tallinn.ee](https://transport.tallinn.ee/data/) are downloaded once and
-   cached; they are fetched again only when the server's copy is newer.
+   [transport.tallinn.ee](https://transport.tallinn.ee/data/) are imported into a SQLite
+   database (`timetables.sqlite` in the cache directory) that keeps whole trips. Each start
+   asks the server whether its copy is newer and downloads it again only then. Offline,
+   the database is used as it is.
 2. **Location.** A platform backend reports whether location is available and each new
    fix. Stops within 150 m that at least one route serves are shown, nearest first.
 3. **Departures.** Each stop shows one row per route, combining the timetable with live
@@ -34,6 +36,10 @@ cargo test
 cargo fmt
 ```
 
+`src/bench.rs` benchmarks the timetable data layer on a snapshot of the real feeds; see
+the top of that file for how to run it, and [`docs/benchmarks/`](docs/benchmarks/) for
+results.
+
 Logging goes through the `log` crate: `env_logger` on desktop and Sailfish (set
 `RUST_LOG`), logcat under the `tasku_peatus` tag on Android.
 
@@ -51,10 +57,11 @@ Logging goes through the `log` crate: `env_logger` on desktop and Sailfish (set
 | Path | Contents |
 |---|---|
 | `src/location/` | `LocationBackend` trait and the Android, GeoClue and desktop backends |
-| `src/utils/transit/` | Parsers and caching for stops, routes and live departures |
+| `src/utils/transit/` | Feed parsers, the timetable database (`db.rs`) and its refresh from the server (`cache.rs`) |
 | `src/hooks/` | Hooks that connect location, stops and departures to app state |
 | `src/components/`, `src/pages/`, `src/layouts/` | UI |
 | `android/` | Gradle project, Kotlin helpers, build and deploy scripts |
 | `sailfish/` | Cross-compilation sysroot, build and deploy scripts |
 | `testdata/` | Small transit network in the real feed formats, used by the unit tests |
 | `docs/planned-features.md` | Decisions, open questions and expected results for planned features |
+| `docs/benchmarks/` | Benchmark results for data layer changes |

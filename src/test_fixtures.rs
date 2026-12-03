@@ -3,14 +3,16 @@
 
 use std::collections::HashMap;
 
+use rusqlite::Connection;
+
 use crate::{
     components::ServiceClock,
     utils::transit::{
-        TransitData, attach_routes, collect_depot_destinations,
+        db,
         parsers::{
             departures::{Departures, parse_departures},
-            routes::{Routes, routes_from_feed},
-            stops::{Stop, parse_stops},
+            routes::import_routes,
+            stops::{Stop, import_stops, parse_stops},
         },
     },
 };
@@ -51,23 +53,17 @@ pub fn clock(today: u32, weekday: u8, hours: u32, minutes: u32) -> ServiceClock 
     }
 }
 
-pub fn routes() -> Routes {
-    routes_from_feed(ROUTES_TXT.to_string())
-}
-
 pub fn stops() -> HashMap<String, Stop> {
     parse_stops(STOPS_TXT.to_string())
 }
 
-/// Stops with their routes attached, as `use_stops` leaves them.
-pub fn transit_data() -> TransitData {
-    let mut stops = stops();
-    attach_routes(&mut stops, routes());
-    TransitData {
-        depot_destinations: collect_depot_destinations(&stops),
-        stops,
-        ..Default::default()
-    }
+/// An in-memory timetable database with both fixture feeds imported, through
+/// the same import code the app runs on a download.
+pub fn db() -> Connection {
+    let mut conn = db::open_in_memory().expect("in-memory database");
+    import_stops(&mut conn, STOPS_TXT.to_string()).expect("stops import");
+    import_routes(&mut conn, ROUTES_TXT.to_string()).expect("routes import");
+    conn
 }
 
 /// The live departures fixture, parsed.

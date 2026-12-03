@@ -1,15 +1,18 @@
-//! Loads a timetable file (stops or routes) from the server or the local cache.
+//! Refreshes a timetable feed (stops or routes) in the local database from the
+//! server.
 //!
 //! The server is always asked first whether it has a newer copy, so the app
-//! shows the most recent data it can get. The cache is used without a download
-//! only when it is at least as new as the server's copy. When the server cannot
-//! be reached, or the download fails, the cache is the newest data available
-//! and is used instead.
+//! shows the most recent data it can get. The database is used without a
+//! download only when its copy is at least as new as the server's. When the
+//! server cannot be reached, or the download fails, the database already holds
+//! the newest data available and is used as it is.
 
-use std::{error::Error, fs, path::Path};
+use std::{error::Error, fs, path::Path, time::Instant};
 
 use chrono::{DateTime, Utc};
-use revision::{DeserializeRevisioned, SerializeRevisioned, from_slice, to_vec};
+use rusqlite::{Connection, ErrorCode};
+
+use crate::utils::transit::db::{self, Feed};
 
 pub type LoadError = Box<dyn Error + Send + Sync>;
 
@@ -64,85 +67,97 @@ pub fn server_version(url: &str) -> ServerVersion {
     }
 }
 
-/// When the cache at `stamp_path` was written, if there is a cache at all.
-fn cached_at(data_path: &Path, stamp_path: &Path) -> Option<DateTime<Utc>> {
-    if !data_path.exists() {
-        return None;
+/// Opens the database, starting over with an empty one if the file is not a
+/// usable database: it only holds downloaded data, which a refresh restores.
+pub fn open_db(path: &Path) -> Result<Connection, LoadError> {
+    match db::open(path) {
+        Ok(conn) => Ok(conn),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(
+                error.code,
+                ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
+            ) =>
+        {
+            log::error!("Timetable database is unusable ({error}), starting over");
+            for suffix in ["", "-wal", "-shm"] {
+                let mut file = path.as_os_str().to_owned();
+                file.push(suffix);
+                let _ = fs::remove_file(file);
+            }
+            Ok(db::open(path)?)
+        }
+        Err(e) => Err(e.into()),
     }
-    // A missing or unreadable stamp still leaves a usable cache, just one of
-    // unknown age, so it counts as older than anything on the server.
-    let stamp = fs::read_to_string(stamp_path).ok();
-    Some(
-        stamp
-            .and_then(|stamp| stamp.trim().parse::<i64>().ok())
-            .and_then(|timestamp| DateTime::<Utc>::from_timestamp(timestamp, 0))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC),
-    )
 }
 
-fn read_cache<T: DeserializeRevisioned>(data_path: &Path) -> Result<T, LoadError> {
-    let bytes = fs::read(data_path)?;
-    Ok(from_slice(&bytes)?)
-}
-
-fn write_cache<T: SerializeRevisioned>(
-    data: &T,
-    data_path: &Path,
-    stamp_path: &Path,
-) -> Result<(), LoadError> {
-    fs::write(data_path, to_vec(data)?)?;
-    fs::write(stamp_path, Utc::now().timestamp().to_string())?;
-    Ok(())
-}
-
-/// Downloads `url` and turns its body into the cached form. The body has to
-/// start with `header`: a captive portal or proxy can answer with a web page
-/// instead, which the parsers are not built to survive.
-fn download<T>(url: &str, header: &str, parse: impl FnOnce(String) -> T) -> Result<T, LoadError> {
+/// Downloads `url`. The body has to start with `header`: a captive portal or
+/// proxy can answer with a web page instead, which the parsers are not built
+/// to survive.
+fn download(url: &str, header: &str) -> Result<String, LoadError> {
     let body = ureq::get(url).call()?.body_mut().read_to_string()?;
     if !body.trim_start_matches('\u{feff}').starts_with(header) {
         return Err(format!("unexpected response from {url}").into());
     }
-    Ok(parse(body))
+    Ok(body)
 }
 
-/// Loads `name` (for log messages) from `url` or the cache, following [`plan`].
-/// `header` is how the file's first line starts. Blocking: run it off the UI
-/// thread.
-pub fn load<T>(
-    name: &str,
+/// Whether a refresh changed the feed's data in the database.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Refreshed {
+    /// A new copy was downloaded and imported.
+    Imported,
+    /// The database already had the newest copy available.
+    Unchanged,
+}
+
+/// Brings `feed` in the database at `db_path` up to date with `url`,
+/// following [`plan`]. `header` is how the file's first line starts, and
+/// `import` parses a downloaded body into the database (see
+/// [`db::replace_feed`]). `Ok` means the database holds data for the feed,
+/// fresh or the newest available; [`Refreshed`] says whether it changed.
+/// Blocking: run it off the UI thread.
+pub fn refresh(
+    feed: Feed,
     url: &str,
     header: &str,
-    data_path: &Path,
-    stamp_path: &Path,
-    parse: impl FnOnce(String) -> T,
-) -> Result<T, LoadError>
-where
-    T: SerializeRevisioned + DeserializeRevisioned,
-{
+    db_path: &Path,
+    import: impl FnOnce(&mut Connection, String) -> Result<(), LoadError>,
+) -> Result<Refreshed, LoadError> {
+    let name = format!("{feed:?}").to_lowercase();
+    let started = Instant::now();
     let server = server_version(url);
-    let cached_at = cached_at(data_path, stamp_path);
+    log::info!(
+        "{name}: server check took {} ms",
+        started.elapsed().as_millis()
+    );
+
+    let opened = Instant::now();
+    let mut conn = open_db(db_path)?;
+    let cached_at = db::cached_at(&conn, feed)?;
+    log::debug!("{name}: opened the database in {} ms", opened.elapsed().as_millis());
     log::debug!("{name}: server {server:?}, cache written {cached_at:?}");
 
     if plan(server, cached_at) == Plan::UseCache {
-        match read_cache(data_path) {
-            Ok(data) => return Ok(data),
-            // A broken cache is no reason to give up; try the server.
-            Err(e) => log::error!("Error reading cached {name}: {e}"),
+        if server == ServerVersion::Unreachable {
+            log::info!("{name}: server unreachable, using the database");
+        } else {
+            log::info!("{name}: the database is up to date");
         }
+        return Ok(Refreshed::Unchanged);
     }
 
-    match download(url, header, parse) {
-        Ok(data) => {
-            // Failing to write the cache only costs a download next time.
-            if let Err(e) = write_cache(&data, data_path, stamp_path) {
-                log::error!("Error caching {name}: {e}");
-            }
-            Ok(data)
-        }
+    let result = download(url, header).and_then(|body| {
+        let started = Instant::now();
+        import(&mut conn, body)?;
+        log::info!("{name}: imported in {} ms", started.elapsed().as_millis());
+        Ok(())
+    });
+    match result {
+        Ok(()) => Ok(Refreshed::Imported),
+        // A failed import rolled back, so the previous data is still there.
         Err(e) if cached_at.is_some() => {
-            log::warn!("Error downloading {name}, using the cache instead: {e}");
-            read_cache(data_path)
+            log::warn!("Error updating {name}, using the cached copy instead: {e}");
+            Ok(Refreshed::Unchanged)
         }
         Err(e) => Err(e),
     }
@@ -192,40 +207,59 @@ mod tests {
     /// A port nothing listens on, so connecting fails at once.
     const UNREACHABLE: &str = "http://127.0.0.1:9/stops.txt";
 
-    fn temp_paths(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    fn temp_db(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "tasku_peatus_cache_test_{name}_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        (dir.join("data.dat"), dir.join("stamp.dat"))
+        dir.join("timetables.sqlite")
+    }
+
+    /// An import that stores no rows, only the time it ran.
+    fn import_nothing(conn: &mut Connection, _body: String) -> Result<(), LoadError> {
+        Ok(db::replace_feed(conn, Feed::Stops, |_| Ok(()))?)
+    }
+
+    fn never_import(_: &mut Connection, _: String) -> Result<(), LoadError> {
+        panic!("nothing must be imported")
+    }
+
+    /// A database at `path` holding one imported stops feed, written at `at`.
+    fn cached(path: &Path) -> DateTime<Utc> {
+        let mut conn = db::open(path).unwrap();
+        db::replace_feed(&mut conn, Feed::Stops, |tx| {
+            tx.execute(
+                "INSERT INTO stops VALUES ('1', '1', 'Kept', 59.0, 24.0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db::cached_at(&conn, Feed::Stops).unwrap().unwrap()
+    }
+
+    fn stop_count(path: &Path) -> i64 {
+        db::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM stops", [], |row| row.get(0))
+            .unwrap()
     }
 
     #[test]
-    fn offline_load_returns_the_cache() {
-        let (data, stamp) = temp_paths("offline");
-        write_cache(&vec![1u32, 2, 3], &data, &stamp).unwrap();
-
-        let loaded: Vec<u32> = load("test", UNREACHABLE, "ID;", &data, &stamp, |_| vec![]).unwrap();
-        assert_eq!(loaded, vec![1, 2, 3]);
+    fn offline_the_database_is_used() {
+        let path = temp_db("offline");
+        cached(&path);
+        let refreshed = refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).unwrap();
+        assert_eq!(refreshed, Refreshed::Unchanged);
+        assert_eq!(stop_count(&path), 1);
     }
 
     #[test]
-    fn offline_load_without_a_cache_is_an_error_not_a_panic() {
-        let (data, stamp) = temp_paths("empty");
-        let loaded = load::<Vec<u32>>("test", UNREACHABLE, "ID;", &data, &stamp, |_| vec![]);
-        assert!(loaded.is_err());
-    }
-
-    #[test]
-    fn a_cache_without_a_stamp_is_still_used_offline() {
-        let (data, stamp) = temp_paths("nostamp");
-        write_cache(&vec![7u32], &data, &stamp).unwrap();
-        fs::remove_file(&stamp).unwrap();
-
-        let loaded: Vec<u32> = load("test", UNREACHABLE, "ID;", &data, &stamp, |_| vec![]).unwrap();
-        assert_eq!(loaded, vec![7]);
+    fn offline_without_a_database_is_an_error_not_a_panic() {
+        let path = temp_db("empty");
+        assert!(refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).is_err());
     }
 
     /// Serves `body` as an HTML page to every request, like a captive portal.
@@ -249,34 +283,57 @@ mod tests {
     }
 
     #[test]
-    fn a_captive_portal_page_falls_back_to_the_cache() {
+    fn a_captive_portal_page_keeps_the_database() {
         let url = portal("<html>Log in to the Wi-Fi</html>");
-        let (data, stamp) = temp_paths("portal");
-        write_cache(&vec![4u32], &data, &stamp).unwrap();
+        let path = temp_db("portal");
+        let written = cached(&path);
 
-        let loaded: Vec<u32> = load("test", &url, "ID;", &data, &stamp, |_| {
-            panic!("a web page must not reach the parser")
+        refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        assert_eq!(stop_count(&path), 1);
+        let conn = db::open(&path).unwrap();
+        assert_eq!(db::cached_at(&conn, Feed::Stops).unwrap(), Some(written));
+    }
+
+    #[test]
+    fn a_captive_portal_page_without_a_database_is_an_error() {
+        let url = portal("<html>Log in to the Wi-Fi</html>");
+        let path = temp_db("portal_empty");
+        assert!(refresh(Feed::Stops, &url, "ID;", &path, never_import).is_err());
+    }
+
+    #[test]
+    fn a_feed_body_is_imported() {
+        let url = portal("\u{feff}ID;SiriID;Lat");
+        let path = temp_db("feed");
+
+        let mut received = String::new();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, |conn, body| {
+            received = body;
+            import_nothing(conn, String::new())
         })
         .unwrap();
-        assert_eq!(loaded, vec![4]);
+        assert_eq!(refreshed, Refreshed::Imported);
+        assert_eq!(received, "\u{feff}ID;SiriID;Lat");
+        let conn = db::open(&path).unwrap();
+        assert!(db::cached_at(&conn, Feed::Stops).unwrap().is_some());
     }
 
     #[test]
-    fn a_captive_portal_page_without_a_cache_is_an_error() {
-        let url = portal("<html>Log in to the Wi-Fi</html>");
-        let (data, stamp) = temp_paths("portal_empty");
-        let loaded = load::<Vec<u32>>("test", &url, "ID;", &data, &stamp, |_| vec![]);
-        assert!(loaded.is_err());
-    }
-
-    #[test]
-    fn a_feed_body_is_parsed_and_cached() {
+    fn a_failed_import_falls_back_to_the_database() {
         let url = portal("\u{feff}ID;SiriID;Lat");
-        let (data, stamp) = temp_paths("feed");
+        let path = temp_db("failed_import");
+        cached(&path);
 
-        let loaded: Vec<u32> = load("test", &url, "ID;", &data, &stamp, |_| vec![9]).unwrap();
-        assert_eq!(loaded, vec![9]);
-        assert_eq!(read_cache::<Vec<u32>>(&data).unwrap(), vec![9]);
-        assert!(cached_at(&data, &stamp).unwrap() > DateTime::<Utc>::MIN_UTC);
+        refresh(Feed::Stops, &url, "ID;", &path, |_, _| Err("bad feed".into())).unwrap();
+        assert_eq!(stop_count(&path), 1);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_database_is_replaced() {
+        let path = temp_db("garbage");
+        fs::write(&path, "this is not a database, just some text that is long enough")
+            .unwrap();
+        let conn = open_db(&path).unwrap();
+        assert_eq!(db::cached_at(&conn, Feed::Stops).unwrap(), None);
     }
 }

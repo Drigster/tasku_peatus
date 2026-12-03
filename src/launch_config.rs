@@ -9,6 +9,15 @@ use crate::{app::app, utils::transit::TransitData};
 
 pub static APP_DIR_NAME: &str = "tasku_peatus";
 
+/// When the app started, for the startup timings in the log.
+pub static APP_START: std::sync::LazyLock<std::time::Instant> =
+    std::sync::LazyLock::new(std::time::Instant::now);
+
+/// Milliseconds since [`APP_START`].
+pub fn ms_since_start() -> u128 {
+    APP_START.elapsed().as_millis()
+}
+
 /// Minimum movement before a new fix is published. Every published location
 /// update recomputes the in-radius stop list, and Android delivers fixes as
 /// often as once per second, so near-identical fixes are dropped.
@@ -30,6 +39,7 @@ fn has_moved(previous: Option<(f64, f64)>, location: (f64, f64)) -> bool {
 
 #[allow(dead_code)]
 pub fn build_launch_config() -> freya::prelude::LaunchConfig {
+    std::sync::LazyLock::force(&APP_START);
     let mut radio_station = RadioStation::create_global(Data::default());
 
     let (state_tx, mut state_rx) = futures_channel::mpsc::unbounded::<ChannelSend>();
@@ -109,7 +119,7 @@ pub enum DataChannel {
     LocationUpdate,
     LocationEnabledUpdate,
     ErrorStateUpdate,
-    RoutesUpdate,
+    TimetablesUpdate,
     StateUpdate,
     TickUpdate,
 }

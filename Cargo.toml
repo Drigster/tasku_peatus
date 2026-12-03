@@ -26,7 +26,7 @@ geo-types = "0.7.20"
 log = "0.4.35"
 ndk-context = "0.1.1"
 regex = "1.13.1"
-revision = "0.30.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 smol = "2.0.2"
 ureq = "3.5.2"

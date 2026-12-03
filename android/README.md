@@ -1,9 +1,9 @@
 # Android
 
 The Gradle project and scripts for building and running tasku_peatus on Android. The
-Gradle build compiles the Rust library with `cargo-ndk` for `arm64-v8a` and `x86_64` and
-packages it with the Kotlin helpers in `app/`, which handle permissions, location updates
-and system bar sizes.
+Gradle build compiles the Rust library with `cargo-ndk` for `arm64-v8a` only, so it runs
+on phones but not on x86_64 emulators, and packages it with the Kotlin helpers in `app/`,
+which handle permissions, location updates and system bar sizes.
 
 > [!WARNING]
 > Soft keyboard and IME input are not implemented, so text input does not work.
@@ -14,7 +14,7 @@ and system bar sizes.
   or the [command-line tools](https://developer.android.com/studio#command-line-tools-only).
 - Android NDK r26 (installable from the SDK manager).
 - `cargo install cargo-ndk`
-- `rustup target add aarch64-linux-android x86_64-linux-android`
+- `rustup target add aarch64-linux-android`
 - A device with USB debugging enabled, connected and authorized: `adb devices` must show
   `device`, not `unauthorized`. Accept the prompt on the phone if it shows the latter.
 
