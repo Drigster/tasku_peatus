@@ -23,8 +23,12 @@ const DELAY_COLOR: Color = Color::from_rgb(0xb3, 0x5c, 0x00);
 /// The drawer under the card, a shade darker than the card.
 const DRAWER_COLOR: Color = Color::from_rgb(212, 212, 212);
 
-/// Space above and below the list inside the drawer.
-const DRAWER_PADDING: f32 = 6.0;
+/// How far the drawer reaches up behind the card, past its rounded corners.
+pub(crate) const DRAWER_OVERLAP: f32 = 6.0;
+
+/// Space under the last line, inside the scrolling area, so lines scroll out
+/// at the drawer's edge rather than above it.
+const DRAWER_BOTTOM: f32 = 6.0;
 
 /// Width of the column with the route line and the stop circles.
 const LINE_COLUMN_WIDTH: f32 = 24.0;
@@ -204,8 +208,8 @@ impl Component for TripStops {
         let content = match lines {
             Err(text) => rect()
                 .width(Size::Fill)
-                .height(Size::px(LINE_HEIGHT))
-                .padding((0.0, 12.0))
+                .height(Size::px(LINE_HEIGHT + DRAWER_OVERLAP + DRAWER_BOTTOM))
+                .padding((DRAWER_OVERLAP, 12.0, DRAWER_BOTTOM, 12.0))
                 .main_align(Alignment::Center)
                 .child(label().color(dimmed).font_size(15.0).text(text))
                 .into_element(),
@@ -253,10 +257,17 @@ impl Component for TripStops {
                         )
                     })
                     .collect();
+                // The scrolling area spans the whole drawer, from behind the
+                // card to the bottom edge, so lines slide under the card and
+                // out at the bottom. The spacers keep them clear of both when
+                // the list is scrolled to an end; scrolling by whole lines
+                // still lands a line at the card's edge.
                 let list = ScrollView::new_controlled(scroll_controller)
                     .width(Size::Fill)
-                    .height(Size::px(content_height))
-                    .children(rows);
+                    .height(Size::px(DRAWER_OVERLAP + content_height + DRAWER_BOTTOM))
+                    .child(rect().height(Size::px(DRAWER_OVERLAP)))
+                    .children(rows)
+                    .child(rect().height(Size::px(DRAWER_BOTTOM)));
                 // Both this list and the page scroll by dragging. A touch that
                 // starts here must not also start dragging the page, or the two
                 // fight over the finger. A list that fits doesn't scroll, so
@@ -275,19 +286,29 @@ impl Component for TripStops {
 
         // Slid up under the card by the part not yet shown, so the drawer
         // appears from beneath it.
-        let drawer_height = content_height + DRAWER_PADDING * 2.0;
+        // It starts behind the card (the card is drawn on top), so no gap
+        // shows under the card's rounded corners.
+        let drawer_height = DRAWER_OVERLAP + content_height + DRAWER_BOTTOM;
         let open = (self.open_percent / 100.0).clamp(0.0, 1.0);
+        let shown = DRAWER_OVERLAP + (drawer_height - DRAWER_OVERLAP) * open;
         rect()
             .width(Size::Fill)
-            .height(Size::px(drawer_height * open))
+            .margin((-DRAWER_OVERLAP, 0.0, 0.0, 0.0))
+            .height(Size::px(shown))
+            .corner_radius((0.0, 0.0, 6.0, 6.0))
+            .background(DRAWER_COLOR)
+            .shadow(
+                Shadow::new()
+                    .x(3.0)
+                    .y(3.0)
+                    .blur(6.0)
+                    .color(Color::BLACK.with_a(102)),
+            )
             .overflow(Overflow::Clip)
             .child(
                 rect()
                     .width(Size::Fill)
-                    .offset_y(-(1.0 - open) * drawer_height)
-                    .padding((DRAWER_PADDING, 0.0))
-                    .background(DRAWER_COLOR)
-                    .corner_radius((0.0, 0.0, 6.0, 6.0))
+                    .offset_y(-(drawer_height - shown))
                     .child(content),
             )
             .into_element()
@@ -367,6 +388,17 @@ fn trip_line(
                 .max_lines(1)
                 .text(line.name.clone()),
         )
+        // Before the time, so every time ends at the same right edge whether
+        // or not the bus is late.
+        .maybe_child(delay_column.then(|| {
+            label()
+                .width(Size::px(28.0))
+                .text_align(TextAlign::End)
+                .color(DELAY_COLOR)
+                .font_size(14.0)
+                .font_weight(FontWeight::BOLD)
+                .text(line.delay.clone().unwrap_or_default())
+        }))
         .child(
             label()
                 .color(text_color)
@@ -375,14 +407,6 @@ fn trip_line(
                 .max_lines(1)
                 .text(line.time.clone()),
         )
-        .maybe_child(delay_column.then(|| {
-            label()
-                .width(Size::px(28.0))
-                .color(DELAY_COLOR)
-                .font_size(14.0)
-                .font_weight(FontWeight::BOLD)
-                .text(line.delay.clone().unwrap_or_default())
-        }))
         .into_element()
 }
 

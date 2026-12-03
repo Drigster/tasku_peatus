@@ -151,6 +151,8 @@ impl Component for DepartureComponent {
                     .width(Size::Fill)
                     .height(Size::px(70.0))
                     .corner_radius(6.0)
+                    // In front of the trip drawer, which starts behind it.
+                    .layer(Layer::Relative(1))
                     .shadow(
                         Shadow::new()
                             .x(3.0)
