@@ -620,6 +620,36 @@ mod tests {
     }
 
     #[test]
+    fn a_late_bus_and_the_next_one_bunched_together_are_both_confirmed() {
+        // 08:12: the 08:00 is 13 min late, and the 08:15 is right behind it.
+        let live = viru_feed(
+            "bus,5,29580,28800,Kadriorg,60,\n\
+             bus,5,29640,29700,Linnahall,120,\n",
+        );
+        let rows = rows_at("10001-1", &live, clock(WEDNESDAY, 3, 8, 12));
+        let bus = row(&rows, &bus("5"));
+
+        assert_eq!(texts(bus), ["08:00", "08:15", "08:30", "15:00", "21:40"]);
+        assert_eq!(schedule_only(bus), [false, false, true, true, true]);
+        assert_eq!(bus.until, Some(60));
+        assert_eq!(bus.next_scheduled, Some(480));
+        assert_eq!(bus.destination_name, "Kadriorg");
+    }
+
+    #[test]
+    fn a_departure_that_left_while_an_earlier_one_is_late_is_dropped() {
+        // 08:16: the 08:00 is still on its way, the 08:15 already left on time
+        // and is gone from the feed.
+        let live = viru_feed("bus,5,29820,28800,Kadriorg,60,\n");
+        let rows = rows_at("10001-1", &live, clock(WEDNESDAY, 3, 8, 16));
+        let bus = row(&rows, &bus("5"));
+
+        assert_eq!(texts(bus), ["08:00", "08:30", "15:00", "21:40", "23:50"]);
+        assert_eq!(schedule_only(bus), [false, true, true, true, true]);
+        assert_eq!(bus.until, Some(60));
+    }
+
+    #[test]
     fn an_overtaken_late_bus_does_not_set_the_countdown() {
         // 08:12: the 08:00 is 20 min late and the 08:15 overtakes it. The feed
         // lines are in scheduled order on purpose: the countdown must follow
@@ -636,6 +666,20 @@ mod tests {
         // The times stay in timetable order, both confirmed.
         assert_eq!(&texts(bus)[..2], ["08:00", "08:15"]);
         assert_eq!(&schedule_only(bus)[..2], [false, false]);
+    }
+
+    #[test]
+    fn a_late_tram_sorts_by_its_countdown_not_its_past_minute() {
+        // 08:12: T1's 07:50 is 25 min late, so bus 5 (on time at 08:15) leaves
+        // first even though the tram's scheduled minute is earlier.
+        let live = viru_feed(
+            "bus,5,29700,29700,Linnahall,180,\n\
+             tram,T1,30000,28200,Kadriorg,480,\n",
+        );
+        let rows = rows_at("10001-1", &live, clock(WEDNESDAY, 3, 8, 12));
+
+        assert_eq!(order(&rows)[..2], [bus("5"), tram("T1")]);
+        assert_eq!(texts(row(&rows, &tram("T1"))), ["07:50", "08:20"]);
     }
 
     #[test]
