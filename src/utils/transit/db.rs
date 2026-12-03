@@ -125,12 +125,22 @@ impl Feed {
     }
 }
 
+/// A service day's minutes keep counting past midnight; its runs from this
+/// minute on run on the next calendar day.
+const MINUTES_PER_DAY: u32 = 24 * 60;
+
+/// By this time the night before's runs after midnight have all left: the
+/// latest in the feed is at 04:05, and 06:00 leaves room for lateness.
+const NIGHT_ENDS_MINUTES: u32 = 6 * 60;
+
 /// One timetabled departure from a stop on a given service day.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimetableEntry {
     pub route_type: RouteType,
     /// Minutes after midnight of the service day; past midnight keeps counting
-    /// (00:04 is 1444), matching the live feed.
+    /// (00:04 is 1444). The previous day's runs after midnight come with a
+    /// day taken off (its 1444 is 4), so they count from the same midnight as
+    /// the live feed after midnight.
     pub minute: u32,
     pub destination_name: String,
     pub to_depot: bool,
@@ -426,6 +436,55 @@ pub fn stop_timetable(
     day: u32,
     weekday: u8,
 ) -> rusqlite::Result<Vec<TimetableEntry>> {
+    day_timetable(conn, stop_id, day, weekday, 0)
+}
+
+/// The timetable [`stop_timetable`] gives for `day`, plus, when `now_minutes`
+/// is in the small hours, the previous service day's runs after midnight
+/// (its minutes from 1440 on), moved back a day: at 00:30 the night before's
+/// 24:42 run is still to come, at minute 42. The live feed also counts from
+/// the new midnight then, so the two match.
+///
+/// Later in the day those runs have all left, so they aren't looked up: that
+/// takes as long again as the day's own timetable.
+pub fn service_timetable(
+    conn: &Connection,
+    stop_id: &str,
+    day: u32,
+    weekday: u8,
+    now_minutes: u32,
+) -> rusqlite::Result<Vec<TimetableEntry>> {
+    let mut entries = stop_timetable(conn, stop_id, day, weekday)?;
+    if now_minutes >= NIGHT_ENDS_MINUTES {
+        return Ok(entries);
+    }
+    let night_before = day_timetable(
+        conn,
+        stop_id,
+        day.saturating_sub(1),
+        previous_weekday(weekday),
+        MINUTES_PER_DAY,
+    )?;
+    if !night_before.is_empty() {
+        entries.extend(night_before.into_iter().map(|entry| TimetableEntry {
+            minute: entry.minute - MINUTES_PER_DAY,
+            ..entry
+        }));
+        // Stable, so equal minutes keep each day's order.
+        entries.sort_by_key(|entry| entry.minute);
+    }
+    Ok(entries)
+}
+
+/// The departures from `stop_id` on service day `day` from minute
+/// `from_minute` on, ordered by minute.
+fn day_timetable(
+    conn: &Connection,
+    stop_id: &str,
+    day: u32,
+    weekday: u8,
+    from_minute: u32,
+) -> rusqlite::Result<Vec<TimetableEntry>> {
     let mut statement = conn.prepare_cached(
         "SELECT v.transport, v.route_num, v.destination_name, v.destination_key, st.minute,
                 st.trip_id, st.seq
@@ -435,11 +494,12 @@ pub fn stop_timetable(
          JOIN stop_times st ON st.trip_id = t.id AND st.seq = vs.seq
          LEFT JOIN special_days sd ON sd.variant_id = v.id AND sd.day = ?2
          WHERE vs.stop_id = ?1
+           AND st.minute >= ?4
            AND t.valid_from <= ?2 AND (t.valid_to = 0 OR t.valid_to >= ?2)
            AND (t.weekdays >> COALESCE(sd.weekday, ?3)) & 1 = 1
          ORDER BY st.minute, v.id",
     )?;
-    let rows = statement.query_map(params![stop_id, day, weekday], |row| {
+    let rows = statement.query_map(params![stop_id, day, weekday, from_minute], |row| {
         let destination_key: String = row.get(3)?;
         Ok(TimetableEntry {
             route_type: RouteType::from((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
@@ -453,6 +513,11 @@ pub fn stop_timetable(
         })
     })?;
     rows.collect()
+}
+
+/// The weekday before `weekday` (1 = Monday … 7 = Sunday).
+fn previous_weekday(weekday: u8) -> u8 {
+    (weekday + 5) % 7 + 1
 }
 
 /// Every stop of a trip with its time, in the order the trip calls at them.
@@ -670,6 +735,42 @@ mod tests {
             minutes(&kadriorg, &bus("5")),
             [492, 522, 600, 660, 914, 1444]
         );
+    }
+
+    #[test]
+    fn the_night_befores_runs_after_midnight_come_a_day_earlier() {
+        let conn = test_fixtures::db();
+        // 00:01 on Wednesday: Tuesday's 1444 is still to come, at 4.
+        let kadriorg = service_timetable(&conn, "10011-1", WEDNESDAY, 3, 1).unwrap();
+        assert_eq!(
+            minutes(&kadriorg, &bus("5")),
+            [4, 492, 522, 600, 660, 914, 1444]
+        );
+        let at = |minute: u32| {
+            kadriorg
+                .iter()
+                .find(|entry| entry.route_type == bus("5") && entry.minute == minute)
+                .unwrap()
+        };
+        // Tuesday's run is the same trip as Wednesday's, at the same stop.
+        assert_eq!(at(4).trip, at(1444).trip);
+        assert_eq!(at(4).destination_name, at(1444).destination_name);
+    }
+
+    #[test]
+    fn later_in_the_day_the_night_before_is_left_out() {
+        let conn = test_fixtures::db();
+        assert_eq!(
+            service_timetable(&conn, "10011-1", WEDNESDAY, 3, 12 * 60).unwrap(),
+            stop_timetable(&conn, "10011-1", WEDNESDAY, 3).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_previous_weekday_wraps_from_monday_to_sunday() {
+        assert_eq!(previous_weekday(1), 7);
+        assert_eq!(previous_weekday(4), 3);
+        assert_eq!(previous_weekday(7), 6);
     }
 
     // --- trips --------------------------------------------------------------
