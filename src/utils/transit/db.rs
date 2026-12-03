@@ -134,6 +134,27 @@ pub struct TimetableEntry {
     pub minute: u32,
     pub destination_name: String,
     pub to_depot: bool,
+    /// The trip this time belongs to, and the stop's place in it. A loop
+    /// passes the same stop twice in one trip, so the place tells them apart.
+    pub trip: TripRef,
+}
+
+/// One stop's place in one trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TripRef {
+    pub trip_id: i64,
+    pub seq: u32,
+}
+
+/// A stop on a trip, with the trip's time there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TripStop {
+    pub seq: u32,
+    pub stop_id: String,
+    /// Empty if the stops feed doesn't have the stop: the two feeds are
+    /// updated separately.
+    pub name: String,
+    pub minute: u32,
 }
 
 pub fn path() -> PathBuf {
@@ -289,7 +310,8 @@ pub fn stop_timetable(
     weekday: u8,
 ) -> rusqlite::Result<Vec<TimetableEntry>> {
     let mut statement = conn.prepare_cached(
-        "SELECT v.transport, v.route_num, v.destination_name, v.destination_key, st.minute
+        "SELECT v.transport, v.route_num, v.destination_name, v.destination_key, st.minute,
+                st.trip_id, st.seq
          FROM variant_stops vs
          JOIN variants v ON v.id = vs.variant_id
          JOIN trips t ON t.variant_id = vs.variant_id
@@ -307,6 +329,33 @@ pub fn stop_timetable(
             destination_name: row.get(2)?,
             to_depot: destination_key == DEPOT_DESTINATION_KEY,
             minute: row.get(4)?,
+            trip: TripRef {
+                trip_id: row.get(5)?,
+                seq: row.get(6)?,
+            },
+        })
+    })?;
+    rows.collect()
+}
+
+/// Every stop of a trip with its time, in the order the trip calls at them.
+/// Stops the trip passes without a time are left out.
+pub fn trip_stops(conn: &Connection, trip_id: i64) -> rusqlite::Result<Vec<TripStop>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT st.seq, vs.stop_id, COALESCE(s.name, ''), st.minute
+         FROM stop_times st
+         JOIN trips t ON t.id = st.trip_id
+         JOIN variant_stops vs ON vs.variant_id = t.variant_id AND vs.seq = st.seq
+         LEFT JOIN stops s ON s.id = vs.stop_id
+         WHERE st.trip_id = ?1
+         ORDER BY st.seq",
+    )?;
+    let rows = statement.query_map([trip_id], |row| {
+        Ok(TripStop {
+            seq: row.get(0)?,
+            stop_id: row.get(1)?,
+            name: row.get(2)?,
+            minute: row.get(3)?,
         })
     })?;
     rows.collect()
@@ -446,6 +495,65 @@ mod tests {
             minutes(&kadriorg, &bus("5")),
             [492, 522, 600, 660, 914, 1444]
         );
+    }
+
+    // --- trips --------------------------------------------------------------
+
+    /// The stops of the trip at `stop_id` at `minute` on Wednesday.
+    fn trip_at(conn: &Connection, stop_id: &str, minute: u32) -> (TripRef, Vec<TripStop>) {
+        let entry = stop_timetable(conn, stop_id, WEDNESDAY, 3)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.minute == minute)
+            .unwrap();
+        (entry.trip, trip_stops(conn, entry.trip.trip_id).unwrap())
+    }
+
+    fn names_and_minutes(stops: &[TripStop]) -> Vec<(&str, u32)> {
+        stops.iter().map(|stop| (stop.name.as_str(), stop.minute)).collect()
+    }
+
+    #[test]
+    fn a_trip_lists_its_stops_in_order() {
+        let conn = test_fixtures::db();
+        let (trip, stops) = trip_at(&conn, "10001-1", 480);
+        assert_eq!(trip.seq, 0);
+        assert_eq!(
+            names_and_minutes(&stops),
+            [("Viru", 480), ("Kaubamaja", 482), ("Linnahall", 487), ("Kadriorg", 492)]
+        );
+
+        // From Kaubamaja the same trip is found, one stop in.
+        let (later, _) = trip_at(&conn, "10002-1", 482);
+        assert_eq!(later, TripRef { seq: 1, ..trip });
+    }
+
+    #[test]
+    fn a_trip_past_midnight_keeps_counting() {
+        let conn = test_fixtures::db();
+        let (_, stops) = trip_at(&conn, "10001-1", 1430);
+        assert_eq!(stops.last().unwrap().minute, 1444);
+    }
+
+    #[test]
+    fn a_loop_trip_starts_and_ends_at_the_same_stop() {
+        let conn = test_fixtures::db();
+        let (start, stops) = trip_at(&conn, "10001-1", 600);
+        let (end, _) = trip_at(&conn, "10001-1", 615);
+        assert_eq!(start.trip_id, end.trip_id);
+        assert_eq!((start.seq, end.seq), (0, 3));
+        let ids: Vec<&str> = stops.iter().map(|stop| stop.stop_id.as_str()).collect();
+        assert_eq!(ids, ["10001-1", "10013-1", "10014-1", "10001-1"]);
+    }
+
+    #[test]
+    fn a_stop_missing_from_the_stops_feed_has_no_name() {
+        let mut conn = test_fixtures::db();
+        replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+        let entry = stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap().remove(0);
+        let stops = trip_stops(&conn, entry.trip.trip_id).unwrap();
+        assert!(!stops.is_empty());
+        assert!(stops.iter().all(|stop| stop.name.is_empty()));
     }
 
     #[test]
