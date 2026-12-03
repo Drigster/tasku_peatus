@@ -76,5 +76,38 @@ key order. Keying `stop_times` by `(trip_id, seq)` and finding a stop's trips th
 
 ### Phone
 
-To be measured on the Note 20 (it was disconnected). The APK grew from 24.0 MB to
-25.7 MB (26,907,935 bytes) with SQLite bundled.
+Galaxy Note 20 Ultra, release builds, the database up to date. "First rows" is the time
+from app start until the first departure rows render. It includes the two server checks
+(40–85 ms), which vary more than anything else, so the old and new APKs were installed
+in turn: two rounds of 8 cold starts each, after two warm-up starts.
+
+| Build | First rows, median | Mean | Range |
+|---|---|---|---|
+| Before (`revision` files) | 160 ms | 166 ms | 142–191 ms |
+| SQLite, first version | 184 ms | – | 172–220 ms (earlier rounds) |
+| SQLite, final | 152 ms | 153 ms | 138–189 ms |
+
+The first SQLite version was slower on the phone: after the refresh it took several
+round trips (depot names, a frame, nearby stops, a frame, their timetables, a frame),
+each opening the database with the schema check, which takes a write lock. The final
+version:
+
+- opens the database for queries without that setup (`db::open_reader`);
+- looks up the nearby stops and their timetables in one step;
+- starts that lookup as soon as the location is known, while the server is still being
+  checked, and publishes it only if the check changed nothing. Nothing shows before the
+  freshness check.
+
+Rows now appear within 1 ms of the refresh finishing, unless the first location fix
+arrives later than that.
+
+Steps on the phone, final version:
+
+| Step | Before | After |
+|---|---|---|
+| App start until the timetable refresh begins | ~90 ms | ~85 ms |
+| Read the cache (stops + routes) / open the database | 15–38 ms | 1–3 ms |
+| Refresh finished → first rows | ~1 ms (data already in memory) | 0–1 ms |
+| First start after install: download and import | not measured | stops 57 ms, routes 504 ms; rows after 1.1 s |
+
+The APK grew from 24,980,767 to 26,895,519 bytes (23.8 → 25.6 MiB) with SQLite bundled.
