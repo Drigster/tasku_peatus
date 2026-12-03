@@ -1,6 +1,9 @@
 use freya::{prelude::*, radio::use_radio};
 
-use crate::{launch_config::DataChannel, utils::transit::parsers::routes::RouteType};
+use crate::{
+    launch_config::DataChannel,
+    utils::transit::{db::TripRef, parsers::routes::RouteType},
+};
 
 /// Depot runs terminate at the depot instead of serving the line, so they are
 /// called out rather than blending into the times list.
@@ -51,6 +54,13 @@ pub struct DepartureTimes {
     /// First upcoming scheduled departure, minutes from midnight. Used to order
     /// rows deterministically when their live countdowns tie.
     pub(crate) next_scheduled: Option<u32>,
+    /// The timetabled trip of the departure the row describes first: the
+    /// one the countdown counts down to, or else the first time. `None` when
+    /// the timetable doesn't have it.
+    pub(crate) trip: Option<TripRef>,
+    /// Minutes that departure is late by, from the live feed. Only lateness
+    /// is kept; on time and early are `None`.
+    pub(crate) delay_minutes: Option<u32>,
 }
 
 #[derive(Clone, PartialEq)]
