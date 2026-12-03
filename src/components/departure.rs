@@ -146,21 +146,18 @@ impl Component for DepartureComponent {
 
         rect()
             .width(Size::Fill)
-            .corner_radius(6.0)
-            .background(primary)
-            .overflow(Overflow::Clip)
-            .shadow(
-                Shadow::new()
-                    .x(3.0)
-                    .y(3.0)
-                    .blur(6.0)
-                    .color(Color::BLACK.with_a(102)),
-            )
             .child(
                 rect()
                     .width(Size::Fill)
                     .height(Size::px(70.0))
                     .corner_radius(6.0)
+                    .shadow(
+                        Shadow::new()
+                            .x(3.0)
+                            .y(3.0)
+                            .blur(6.0)
+                            .color(Color::BLACK.with_a(102)),
+                    )
                     .background(primary)
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
@@ -290,24 +287,15 @@ impl Component for DepartureComponent {
                             })
                     }),
             )
-            .child(
-                rect()
-                    .width(Size::Fill)
-                    .visible_height(VisibleSize::inner_percent(open_percent))
-                    .overflow(Overflow::Clip)
-                    // Kept while it closes, then dropped, so a closed row
-                    // doesn't hold its trip.
-                    .maybe_child((expanded() || open_percent > 0.0).then(|| {
-                        rect()
-                            .width(Size::Fill)
-                            .padding((0.0, 0.0, 6.0, 0.0))
-                            .child(TripStops {
-                                trip: self.departure_times.trip,
-                                here_time,
-                                delay_minutes: self.departure_times.delay_minutes,
-                            })
-                    })),
-            )
+            // Kept while it closes, then dropped, so a closed row doesn't
+            // hold its trip.
+            .maybe_child((expanded() || open_percent > 0.0).then_some(TripStops {
+                trip: self.departure_times.trip,
+                line_color: transport_color,
+                open_percent,
+                here_time,
+                delay_minutes: self.departure_times.delay_minutes,
+            }))
     }
 }
 

@@ -20,6 +20,19 @@ pub(crate) const VISIBLE_STOPS: usize = 5;
 /// Lateness is marked in this colour.
 const DELAY_COLOR: Color = Color::from_rgb(0xb3, 0x5c, 0x00);
 
+/// The drawer under the card, a shade darker than the card.
+const DRAWER_COLOR: Color = Color::from_rgb(212, 212, 212);
+
+/// Space above and below the list inside the drawer.
+const DRAWER_PADDING: f32 = 6.0;
+
+/// Width of the column with the route line and the stop circles.
+const LINE_COLUMN_WIDTH: f32 = 24.0;
+const LINE_WIDTH: f32 = 4.0;
+
+/// Alpha of the part of the trip already behind the user's stop.
+const PASSED_ALPHA: u8 = 90;
+
 /// Where a stop is on the trip relative to the user's stop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Place {
@@ -75,6 +88,37 @@ pub(crate) fn trip_lines(
         .collect()
 }
 
+/// How a stop's circle on the route line is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Marker {
+    Stop,
+    /// The first or last stop of the trip.
+    End,
+    /// The user's stop, also when it is an end.
+    Here,
+}
+
+impl Marker {
+    fn diameter(self) -> f32 {
+        match self {
+            Marker::Stop => 10.0,
+            Marker::End => 15.0,
+            Marker::Here => 18.0,
+        }
+    }
+}
+
+/// The marker of line `index` of `lines`.
+pub(crate) fn marker(lines: &[TripLine], index: usize) -> Marker {
+    if lines[index].place == Place::Here {
+        Marker::Here
+    } else if index == 0 || index + 1 == lines.len() {
+        Marker::End
+    } else {
+        Marker::Stop
+    }
+}
+
 /// The first line to scroll to: the user's stop at the top, or, near the end
 /// of the trip, as far down as the list goes.
 pub(crate) fn first_visible(lines: &[TripLine]) -> usize {
@@ -88,6 +132,11 @@ pub(crate) fn first_visible(lines: &[TripLine]) -> usize {
 #[derive(Clone, PartialEq)]
 pub struct TripStops {
     pub(crate) trip: Option<TripRef>,
+    /// The route's colour, for the line.
+    pub(crate) line_color: Color,
+    /// How far the drawer is open, 0 to 100. It slides out from under the
+    /// card: the bottom shows first.
+    pub(crate) open_percent: f32,
     pub(crate) here_time: String,
     pub(crate) delay_minutes: Option<u32>,
 }
@@ -126,90 +175,215 @@ impl Component for TripStops {
             });
         });
 
-        let (text_primary, dimmed) = {
+        let (text_primary, here_color) = {
             let theme = theme.read();
-            (theme.colors.text_primary, theme.colors.text_primary.with_a(110))
+            (theme.colors.text_primary, theme.colors.secondary)
+        };
+        let dimmed = text_primary.with_a(110);
+        let line_color = self.line_color;
+        let passed_color = line_color.with_a(PASSED_ALPHA);
+
+        let lines = match (self.trip, &*stops.read()) {
+            (None, _) => Err("No timetable for this departure"),
+            (Some(_), None) => Err("Loading…"),
+            (Some(_), Some(Err(_))) => Err("Can't load this trip"),
+            (Some(trip), Some(Ok(loaded))) => {
+                let lines = trip_lines(loaded, trip, &here_time, delay_minutes);
+                if lines.is_empty() {
+                    Err("No timetable for this departure")
+                } else {
+                    Ok(lines)
+                }
+            }
         };
 
-        let message = |text: &str| {
-            rect()
+        let content_height = match &lines {
+            Ok(lines) => LINE_HEIGHT * lines.len().min(VISIBLE_STOPS) as f32,
+            Err(_) => LINE_HEIGHT,
+        };
+        let content = match lines {
+            Err(text) => rect()
                 .width(Size::Fill)
                 .height(Size::px(LINE_HEIGHT))
                 .padding((0.0, 12.0))
                 .main_align(Alignment::Center)
-                .child(label().color(dimmed).font_size(15.0).text(text.to_string()))
-                .into_element()
-        };
-
-        let Some(trip) = self.trip else {
-            return message("No timetable for this departure");
-        };
-        let lines = match &*stops.read() {
-            None => return message("Loading…"),
-            Some(Err(_)) => return message("Can't load this trip"),
-            Some(Ok(loaded)) => trip_lines(loaded, trip, &here_time, delay_minutes),
-        };
-        if lines.is_empty() {
-            return message("No timetable for this departure");
-        }
-
-        let height = LINE_HEIGHT * lines.len().min(VISIBLE_STOPS) as f32;
-        ScrollView::new_controlled(scroll_controller)
-            .width(Size::Fill)
-            .height(Size::px(height))
-            .children(
-                lines
-                    .into_iter()
-                    .map(|line| {
-                        let color = if line.place == Place::Earlier {
-                            dimmed
-                        } else {
-                            text_primary
+                .child(label().color(dimmed).font_size(15.0).text(text))
+                .into_element(),
+            Ok(lines) => {
+                let scrolls = lines.len() > VISIBLE_STOPS;
+                // The delay column is there only when the bus is late, so
+                // on-time times sit at the right edge.
+                let delay_column = lines.iter().any(|line| line.delay.is_some());
+                let rows: Vec<Element> = (0..lines.len())
+                    .map(|index| {
+                        let line = &lines[index];
+                        let marker = marker(&lines, index);
+                        // The stretch up to the user's stop is behind them.
+                        let above = (index > 0).then(|| {
+                            if line.place == Place::Later {
+                                line_color
+                            } else {
+                                passed_color
+                            }
+                        });
+                        let below = (index + 1 < lines.len()).then(|| {
+                            if line.place == Place::Earlier {
+                                passed_color
+                            } else {
+                                line_color
+                            }
+                        });
+                        let circle_color = match (marker, line.place) {
+                            (Marker::Here, _) => here_color,
+                            (_, Place::Earlier) => passed_color,
+                            _ => line_color,
                         };
-                        let weight = if line.place == Place::Here {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::NORMAL
-                        };
-                        rect()
-                            .width(Size::Fill)
-                            .height(Size::px(LINE_HEIGHT))
-                            .padding((0.0, 12.0))
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::Center)
-                            .content(Content::Flex)
-                            .spacing(8.0)
-                            .child(
-                                label()
-                                    .width(Size::flex(1.0))
-                                    .color(color)
-                                    .font_size(16.0)
-                                    .font_weight(weight)
-                                    .max_lines(1)
-                                    .text(line.name),
-                            )
-                            .child(
-                                label()
-                                    .color(color)
-                                    .font_size(16.0)
-                                    .font_weight(weight)
-                                    .max_lines(1)
-                                    .text(line.time),
-                            )
-                            .child(
-                                label()
-                                    .width(Size::px(32.0))
-                                    .color(DELAY_COLOR)
-                                    .font_size(14.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text(line.delay.unwrap_or_default()),
-                            )
-                            .into_element()
+                        trip_line(
+                            line,
+                            marker,
+                            above,
+                            below,
+                            circle_color,
+                            if line.place == Place::Earlier {
+                                dimmed
+                            } else {
+                                text_primary
+                            },
+                            delay_column,
+                        )
                     })
-                    .collect::<Vec<_>>(),
+                    .collect();
+                let list = ScrollView::new_controlled(scroll_controller)
+                    .width(Size::Fill)
+                    .height(Size::px(content_height))
+                    .children(rows);
+                // Both this list and the page scroll by dragging. A touch that
+                // starts here must not also start dragging the page, or the two
+                // fight over the finger. A list that fits doesn't scroll, so
+                // there the page keeps the drag.
+                rect()
+                    .width(Size::Fill)
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        if scrolls {
+                            e.stop_propagation();
+                        }
+                    })
+                    .child(list)
+                    .into_element()
+            }
+        };
+
+        // Slid up under the card by the part not yet shown, so the drawer
+        // appears from beneath it.
+        let drawer_height = content_height + DRAWER_PADDING * 2.0;
+        let open = (self.open_percent / 100.0).clamp(0.0, 1.0);
+        rect()
+            .width(Size::Fill)
+            .height(Size::px(drawer_height * open))
+            .overflow(Overflow::Clip)
+            .child(
+                rect()
+                    .width(Size::Fill)
+                    .offset_y(-(1.0 - open) * drawer_height)
+                    .padding((DRAWER_PADDING, 0.0))
+                    .background(DRAWER_COLOR)
+                    .corner_radius((0.0, 0.0, 6.0, 6.0))
+                    .child(content),
             )
             .into_element()
     }
+}
+
+/// One stop's line: the route line with the stop's circle, the name, the
+/// time and the delay.
+fn trip_line(
+    line: &TripLine,
+    marker: Marker,
+    above: Option<Color>,
+    below: Option<Color>,
+    circle_color: Color,
+    text_color: Color,
+    delay_column: bool,
+) -> Element {
+    let weight = if line.place == Place::Here {
+        FontWeight::BOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let segment = |color: Option<Color>, top: f32| {
+        rect()
+            .position(
+                Position::new_absolute()
+                    .top(top)
+                    .left((LINE_COLUMN_WIDTH - LINE_WIDTH) / 2.0),
+            )
+            .width(Size::px(LINE_WIDTH))
+            .height(Size::px(LINE_HEIGHT / 2.0))
+            .background(color.unwrap_or(Color::TRANSPARENT))
+    };
+    let diameter = marker.diameter();
+    let circle = rect()
+        .width(Size::px(diameter))
+        .height(Size::px(diameter))
+        .corner_radius(diameter / 2.0)
+        .background(circle_color);
+    let circle = if marker == Marker::Stop {
+        circle
+    } else {
+        // Ends and the user's stop are rings around a light centre, so they
+        // read as places rather than dots.
+        circle.border(
+            Border::new()
+                .fill(circle_color)
+                .width(3.0)
+                .alignment(BorderAlignment::Inner),
+        )
+        .background(DRAWER_COLOR)
+    };
+
+    rect()
+        .width(Size::Fill)
+        .height(Size::px(LINE_HEIGHT))
+        .padding((0.0, 12.0, 0.0, 8.0))
+        .direction(Direction::Horizontal)
+        .cross_align(Alignment::Center)
+        .content(Content::Flex)
+        .spacing(8.0)
+        .child(
+            rect()
+                .width(Size::px(LINE_COLUMN_WIDTH))
+                .height(Size::px(LINE_HEIGHT))
+                .center()
+                .child(segment(above, 0.0))
+                .child(segment(below, LINE_HEIGHT / 2.0))
+                .child(circle),
+        )
+        .child(
+            label()
+                .width(Size::flex(1.0))
+                .color(text_color)
+                .font_size(16.0)
+                .font_weight(weight)
+                .max_lines(1)
+                .text(line.name.clone()),
+        )
+        .child(
+            label()
+                .color(text_color)
+                .font_size(16.0)
+                .font_weight(weight)
+                .max_lines(1)
+                .text(line.time.clone()),
+        )
+        .maybe_child(delay_column.then(|| {
+            label()
+                .width(Size::px(28.0))
+                .color(DELAY_COLOR)
+                .font_size(14.0)
+                .font_weight(FontWeight::BOLD)
+                .text(line.delay.clone().unwrap_or_default())
+        }))
+        .into_element()
 }
 
 #[cfg(test)]
@@ -294,6 +468,17 @@ mod tests {
             time: String::new(),
             delay: None,
         }
+    }
+
+    #[test]
+    fn ends_and_the_users_stop_get_bigger_markers() {
+        let lines = lines(480, "10002-1", 482, None);
+        let markers: Vec<Marker> = (0..lines.len()).map(|i| marker(&lines, i)).collect();
+        assert_eq!(markers, [Marker::End, Marker::Here, Marker::Stop, Marker::End]);
+
+        // At the end of the line the user's stop wins over the end.
+        let lines = super::tests::lines(480, "10011-1", 492, None);
+        assert_eq!(marker(&lines, lines.len() - 1), Marker::Here);
     }
 
     #[test]
