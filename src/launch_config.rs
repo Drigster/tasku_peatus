@@ -83,6 +83,10 @@ pub struct Data {
 
     pub state: Option<AppState>,
 
+    /// Why the timetables could not be loaded, while they are being retried.
+    /// `None` once they load.
+    pub timetable_error: Option<String>,
+
     /// Epoch seconds, republished once per second by `use_ticker`. Countdowns
     /// derive their remaining time from this rather than each keeping a timer.
     pub now: i64,

@@ -1,10 +1,13 @@
-use chrono::{DateTime, Utc};
 use freya::prelude::{Bytes, Color};
-use revision::{from_slice, revisioned, to_vec};
+use revision::revisioned;
 use serde::Serialize;
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf};
 
-use crate::utils::{preferences::app_cache_dir, text_utils::parse_csv_line};
+use crate::utils::{
+    preferences::app_cache_dir,
+    text_utils::parse_csv_line,
+    transit::cache::{self, LoadError},
+};
 
 static ROUTES_URL: &str = "https://transport.tallinn.ee/data/routes.txt";
 
@@ -278,62 +281,20 @@ impl WeekdaysTime {
     }
 }
 
-pub async fn get_routes() -> Result<Routes, Box<dyn std::error::Error>> {
-    let current_last_modified = match fs::read_to_string(get_routes_last_modified_file_path()) {
-        Ok(contents) => match contents.trim().parse::<i64>() {
-            Ok(timestamp) => {
-                DateTime::<Utc>::from_timestamp(timestamp, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
-            }
-            Err(_) => DateTime::<Utc>::MIN_UTC,
-        },
-        Err(_) => DateTime::<Utc>::MIN_UTC,
-    };
-    // `get_last_modified_version` is a synchronous `ureq::head()`; running it
-    // directly in the async body stalled the UI task at startup.
-    let target_last_modified = blocking::unblock(get_last_modified_version).await;
-    log::debug!("Current routes last modified: {current_last_modified:?}");
-    log::debug!("Target routes last modified: {target_last_modified:?}");
-    if get_routes_file_path().exists() && current_last_modified >= target_last_modified {
-        let routes = blocking::unblock(|| {
-            let bytes = match fs::read(get_routes_file_path()) {
-                Ok(bytes) => bytes,
-                Err(err) => return Err(err.to_string()),
-            };
-
-            let data: Routes = match from_slice(&bytes) {
-                Ok(data) => data,
-                Err(err) => return Err(err.to_string()),
-            };
-            Ok::<Routes, String>(data)
-        })
-        .await;
-
-        match routes {
-            Ok(routes) => return Ok(routes),
-            Err(err) => log::error!("Error reading routes: {err}"),
-        }
-    }
-
-    let routes = blocking::unblock(|| {
-        let mut result = ureq::get(ROUTES_URL).call()?;
-        let body = result.body_mut().read_to_string()?;
-
-        Ok(parse_routes(body))
+/// Loads the routes from the server, or the cache when it is up to date or the
+/// server cannot be reached. See [`cache::load`].
+pub async fn get_routes() -> Result<Routes, LoadError> {
+    blocking::unblock(|| {
+        cache::load(
+            "routes",
+            ROUTES_URL,
+            "RouteNum;",
+            &get_routes_file_path(),
+            &get_routes_last_modified_file_path(),
+            |body| convert_route(parse_routes(body)),
+        )
     })
     .await
-    .map_err(|e: ureq::Error| -> Box<dyn std::error::Error> { Box::new(e) })?;
-
-    fs::write(
-        get_routes_last_modified_file_path(),
-        Utc::now().timestamp().to_string(),
-    )?;
-
-    let routes = convert_route(routes);
-
-    let bytes = to_vec(&routes).unwrap();
-    fs::write(get_routes_file_path(), &bytes)?;
-
-    Ok(routes)
 }
 
 /// Parses a `routes.txt` body into the per-stop routes the cache stores.
@@ -541,22 +502,6 @@ fn resolve_special_weekdays(
         .into_iter()
         .filter_map(|(day, weekday)| weekday.map(|weekday| (day, weekday)))
         .collect()
-}
-
-pub fn get_last_modified_version() -> DateTime<Utc> {
-    let response = ureq::head(ROUTES_URL).call();
-    match response {
-        Ok(response) => match response.headers().get("Last-Modified") {
-            Some(last_modified) => DateTime::parse_from_rfc2822(last_modified.to_str().unwrap())
-                .unwrap()
-                .to_utc(),
-            None => DateTime::<Utc>::MAX_UTC,
-        },
-        Err(e) => {
-            log::error!("Error getting last modified version: {e}");
-            DateTime::<Utc>::MAX_UTC
-        }
-    }
 }
 
 pub fn get_routes_file_path() -> PathBuf {
@@ -1060,6 +1005,8 @@ fn explode_times(encoded_times: &str) -> ExplodedTimes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use revision::{from_slice, to_vec};
+
     use crate::test_fixtures::{self, ROUTES_REAL_EXCERPT_TXT, ROUTES_TXT};
 
     fn wt(times: u32) -> WeekdaysTime {

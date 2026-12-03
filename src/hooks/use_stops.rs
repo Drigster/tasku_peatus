@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use freya::{prelude::*, radio::Radio};
 
 use crate::{
@@ -11,11 +13,16 @@ use crate::{
     },
 };
 
+/// How long to wait before trying again when the timetables could not be
+/// loaded from either the server or the cache.
+const TIMETABLE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
 pub fn use_stops(radio: &Radio<Data, DataChannel>) {
     let stops = radio.slice_mut(DataChannel::StopsUpdate, |s| &mut s.transit_data.stops);
     let mut depot_destinations = radio.slice_mut(DataChannel::StopsUpdate, |s| {
         &mut s.transit_data.depot_destinations
     });
+    let mut timetable_error = radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_error);
     use_hook(|| {
         let mut stops = stops.clone();
         spawn(async move {
@@ -24,10 +31,23 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
             }
 
             // Independent downloads, so run them concurrently rather than
-            // serializing two network round trips at startup.
-            let (new_stops, routes) = smol::future::zip(get_stops(), get_routes()).await;
-            let mut new_stops = new_stops.unwrap();
-            let routes = routes.unwrap();
+            // serializing two network round trips at startup. Without a
+            // connection and without a cache neither can load, so keep
+            // retrying instead of giving up.
+            let (mut new_stops, routes) = loop {
+                match smol::future::zip(get_stops(), get_routes()).await {
+                    (Ok(stops), Ok(routes)) => break (stops, routes),
+                    (stops, routes) => {
+                        let error = stops.err().or(routes.err()).unwrap();
+                        log::error!("Error loading timetables: {error}");
+                        timetable_error.set_if_modified(Some(
+                            "Can't load timetables. Check your internet connection.".to_string(),
+                        ));
+                        smol::Timer::after(TIMETABLE_RETRY_INTERVAL).await;
+                    }
+                }
+            };
+            timetable_error.set_if_modified(None);
 
             attach_routes(&mut new_stops, routes);
             *depot_destinations.write() = collect_depot_destinations(&new_stops);

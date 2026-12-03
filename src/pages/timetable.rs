@@ -14,6 +14,7 @@ impl Component for Timetable {
         // subscribes to the channel it is given, so take an explicit slice.
         // Without it the loading message never repaints on its own.
         let state = radio.slice(DataChannel::StateUpdate, |s| &s.state);
+        let timetable_error = radio.slice(DataChannel::StateUpdate, |s| &s.timetable_error);
 
         let is_empty = radio.read().transit_data.stops_radius.is_empty();
 
@@ -22,19 +23,25 @@ impl Component for Timetable {
             .height(Size::Fill)
             .child(if is_empty {
                 let state = state.read().clone();
+                // Without timetables there is nothing to show, whatever the
+                // location state, so that message goes first.
+                let message = timetable_error
+                    .read()
+                    .clone()
+                    .or(state.map(|state| match state {
+                        AppState::LocationDisabled => "Location is disabled".to_string(),
+                        AppState::WitingForLocation => "Waiting for location".to_string(),
+                        AppState::LocationError(e) => format!("Error: {e}"),
+                    }));
                 rect()
                     .expanded()
                     .center()
                     .child(Loader)
-                    .maybe_child(state.map(|state| {
+                    .maybe_child(message.map(|message| {
                         rect()
                             .padding((8.0, 0.0, 0.0, 0.0))
                             .color(Color::WHITE)
-                            .child(match state {
-                                AppState::LocationDisabled => label().text("Location is disabled"),
-                                AppState::WitingForLocation => label().text("Waiting for location"),
-                                AppState::LocationError(e) => label().text(format!("Error: {e}")),
-                            })
+                            .child(label().text(message))
                             .into_element()
                     }))
                     .into_element()

@@ -5,6 +5,7 @@ use crate::utils::transit::parsers::{
     stops::{Stop, StopRadius},
 };
 
+pub mod cache;
 pub mod parsers;
 
 #[derive(Debug, Clone, PartialEq, Default)]

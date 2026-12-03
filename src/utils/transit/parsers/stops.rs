@@ -1,11 +1,15 @@
-use chrono::{DateTime, Utc};
 use geo::{Distance, Haversine, Point};
-use revision::{from_slice, revisioned, to_vec};
+use revision::revisioned;
 use serde::Serialize;
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf};
 
 use crate::utils::{
-    preferences::app_cache_dir, text_utils::parse_csv_line, transit::parsers::routes::Route,
+    preferences::app_cache_dir,
+    text_utils::parse_csv_line,
+    transit::{
+        cache::{self, LoadError},
+        parsers::routes::Route,
+    },
 };
 
 static STOPS_URL: &str = "https://transport.tallinn.ee/data/stops.txt";
@@ -29,65 +33,20 @@ pub struct StopRadius {
     pub distance: u64,
 }
 
-pub async fn get_stops() -> Result<HashMap<String, Stop>, Box<dyn std::error::Error>> {
-    let current_last_modified = match fs::read_to_string(get_stops_last_modified_file_path()) {
-        Ok(contents) => match contents.trim().parse::<i64>() {
-            Ok(timestamp) => {
-                DateTime::<Utc>::from_timestamp(timestamp, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
-            }
-            Err(_) => DateTime::<Utc>::MIN_UTC,
-        },
-        Err(_) => DateTime::<Utc>::MIN_UTC,
-    };
-    // `get_last_modified_version` is a synchronous `ureq::head()`; running it
-    // directly in the async body stalled the UI task at startup.
-    let target_last_modified = blocking::unblock(get_last_modified_version).await;
-    log::debug!("Current stops last modified: {current_last_modified:?}");
-    log::debug!("Target stops last modified: {target_last_modified:?}");
-    if get_stops_file_path().exists() && current_last_modified >= target_last_modified {
-        let stops = blocking::unblock(|| {
-            let bytes = match fs::read(get_stops_file_path()) {
-                Ok(bytes) => bytes,
-                Err(err) => return Err(err.to_string()),
-            };
-
-            let data = match from_slice(&bytes) {
-                Ok(data) => data,
-                Err(err) => return Err(err.to_string()),
-            };
-            Ok::<HashMap<String, Stop>, String>(data)
-        })
-        .await;
-
-        match stops {
-            Ok(stops) => return Ok(stops),
-            Err(err) => log::error!("Error reading stops: {err}"),
-        }
-    }
-    let stops = blocking::unblock(|| {
-        let mut result = ureq::get(STOPS_URL).call().expect("Error getting stops");
-        let body = result
-            .body_mut()
-            .read_to_string()
-            .expect("Error reading body");
-
-        parse_stops(body)
-    })
-    .await;
-
-    fs::write(
-        get_stops_last_modified_file_path(),
-        Utc::now().timestamp().to_string(),
-    )?;
-
+/// Loads the stops from the server, or the cache when it is up to date or the
+/// server cannot be reached. See [`cache::load`].
+pub async fn get_stops() -> Result<HashMap<String, Stop>, LoadError> {
     blocking::unblock(|| {
-        let bytes = to_vec(&stops).unwrap();
-        fs::write(get_stops_file_path(), &bytes)?;
-
-        Ok(stops)
+        cache::load(
+            "stops",
+            STOPS_URL,
+            "ID;SiriID;",
+            &get_stops_file_path(),
+            &get_stops_last_modified_file_path(),
+            parse_stops,
+        )
     })
     .await
-    .map_err(|e: ureq::Error| -> Box<dyn std::error::Error> { Box::new(e) })
 }
 
 pub fn get_stops_in_radius(
@@ -210,22 +169,6 @@ pub fn parse_stops(data: String) -> HashMap<String, Stop> {
     stops
 }
 
-pub fn get_last_modified_version() -> DateTime<Utc> {
-    let response = ureq::head(STOPS_URL).call();
-    match response {
-        Ok(response) => match response.headers().get("Last-Modified") {
-            Some(last_modified) => DateTime::parse_from_rfc2822(last_modified.to_str().unwrap())
-                .unwrap()
-                .into(),
-            None => DateTime::<Utc>::MAX_UTC,
-        },
-        Err(e) => {
-            log::error!("Error getting last modified version: {e}");
-            DateTime::<Utc>::MAX_UTC
-        }
-    }
-}
-
 pub fn get_stops_file_path() -> PathBuf {
     app_cache_dir().join("stops.dat")
 }
@@ -247,6 +190,8 @@ fn meters_to_degrees_lon(meters: f64, latitude_deg: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use revision::{from_slice, to_vec};
+
     use crate::test_fixtures::{self, CENTER};
 
     #[test]

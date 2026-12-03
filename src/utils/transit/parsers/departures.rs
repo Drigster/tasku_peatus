@@ -88,23 +88,25 @@ pub(crate) fn parse_departures(
 
         let mut lines = data.lines();
 
+        // A captive portal or proxy can answer with a web page instead of
+        // the feed, so a missing column is an error, not a panic.
         let header: Vec<&str> = lines
             .next()
-            .unwrap()
+            .unwrap_or_default()
             .trim_start_matches('\u{feff}')
             .split(',')
             .collect();
+        let column = |name: &str| {
+            header
+                .iter()
+                .position(|x| *x == name)
+                .ok_or_else(|| format!("Unexpected departures response: no {name} column"))
+        };
 
-        let type_index = header.iter().position(|x| *x == "Transport").unwrap();
-        let route_index = header.iter().position(|x| *x == "RouteNum").unwrap();
-        let expected_time_index = header
-            .iter()
-            .position(|x| *x == "ExpectedTimeInSeconds")
-            .unwrap();
-        let scheduled_time_index = header
-            .iter()
-            .position(|x| *x == "ScheduleTimeInSeconds")
-            .unwrap();
+        let type_index = column("Transport")?;
+        let route_index = column("RouteNum")?;
+        let expected_time_index = column("ExpectedTimeInSeconds")?;
+        let scheduled_time_index = column("ScheduleTimeInSeconds")?;
         let dirsection_index = 4;
         let until_index = 5;
         let extra_data_index = 6;
@@ -129,23 +131,28 @@ pub(crate) fn parse_departures(
                 continue;
             }
 
-            let route = parts.get(route_index).unwrap().to_string();
-            let departure_type = RouteType::from((row_type.clone(), route));
-            let expected_time = parts
-                .get(expected_time_index)
-                .unwrap()
-                .parse::<u32>()
-                .unwrap();
-            let scheduled_time = parts
-                .get(scheduled_time_index)
-                .unwrap()
-                .parse::<u32>()
-                .unwrap();
+            let number = |index: usize| parts.get(index)?.parse::<u32>().ok();
+            let (
+                Some(route),
+                Some(expected_time),
+                Some(scheduled_time),
+                Some(direction),
+                Some(until),
+            ) = (
+                parts.get(route_index),
+                number(expected_time_index),
+                number(scheduled_time_index),
+                parts.get(dirsection_index),
+                number(until_index),
+            )
+            else {
+                log::warn!("Skipping malformed departure: {line}");
+                continue;
+            };
+            let departure_type = RouteType::from((row_type.clone(), route.clone()));
             // scheduled time is in seconds by default, convert to minutes to match routes
             let scheduled_time = (scheduled_time / 60) as u16;
-
-            let direction = parts.get(dirsection_index).unwrap().to_string();
-            let until = parts.get(until_index).unwrap().parse::<u32>().unwrap();
+            let direction = direction.clone();
             let extra_data = parts
                 .get(extra_data_index)
                 .map(String::as_str)
@@ -278,6 +285,21 @@ mod tests {
             parse_departures(&[(chunk(&["1"]), first), (chunk(&["2"]), second)]).unwrap();
         assert!(departures["1"].contains_key(&RouteType::Bus("5".into())));
         assert!(departures["2"].contains_key(&RouteType::Tram("T1".into())));
+    }
+
+    #[test]
+    fn a_web_page_instead_of_the_feed_is_an_error() {
+        let page = "<!DOCTYPE html>\n<html>Log in to the Wi-Fi</html>".to_string();
+        let error = parse_departures(&[(chunk(&["1"]), page)]).unwrap_err();
+        assert!(error.contains("Transport"), "{error}");
+    }
+
+    #[test]
+    fn malformed_rows_are_skipped() {
+        let body = format!("{HEADER}\nstop,1\nbus,5,soon,0,X,100,\nbus,5\nbus,7,0,0,Y,200,\n");
+        let (departures, _) = parse_departures(&[(chunk(&["1"]), body)]).unwrap();
+        assert_eq!(departures["1"].len(), 1);
+        assert!(departures["1"].contains_key(&RouteType::Bus("7".into())));
     }
 
     #[test]
