@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to Tasku Peatus. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- **Favourites:** star a stop to save it. A Favourites tab in a new bottom bar shows the
+  saved stops with live departures wherever you are, nearest first. They're kept in the
+  app's data directory, so clearing the cache doesn't lose them.
+- **Trip view:** tap a departure to see its trip in a drawer under the row: the stops before
+  yours greyed out, your stop highlighted, and clock times for the stops after it, with
+  lateness shown as `+N`.
+- **Logs page:** a button in the top bar opens the current session's log. The last 5
+  sessions are kept in the cache directory.
+- **Holiday timetables:** holidays now use their own timetables.
+- **Loading indicator:** a spinner and the location state while the timetables load.
+- **Sailfish OS support:** location through GeoClue 1, with cross-build and deploy scripts.
+  Location shows as disabled when it is switched off, and the first position arrives
+  quickly from the location providers' cached fix.
+- **`scaled` feature:** a fixed scale factor for phone displays without proper scaling.
+- **Card shadows.**
+
+### Changed
+
+- **Timetables are stored in a SQLite database** that keeps whole trips. Stops and routes
+  are downloaded again only when the server has a newer copy. Phone startup is slightly
+  faster.
+- **Nearby stops show up as soon as the timetables are ready.**
+- **Departure rows show scheduled times from the timetable** together with live times.
+- **Stops that no route serves are hidden.**
+- **Android:**
+  - release builds are arm64-v8a only and shrunk with R8;
+  - Android API calls go through Kotlin helpers;
+  - the Gradle project moved to `android/`, with build and deploy scripts.
+- Updated to the latest Freya, zbus 6 and jni 0.22.
+
+### Fixed
+
+- **No internet connection:** the app no longer crashes, and uses the timetables it has.
+- **Countdown:** it comes from the soonest live arrival.
+- **Late departures:** delayed trams and buses are shown correctly.
+- **Android location:**
+  - location works again;
+  - location updates start when location is switched on after launch.
+- **Stops and routes:** they update from the server.
+- **Startup trip loading:** at startup, every row no longer loads its trip and animates its
+  drawer shut.
+- **Shadows:** card shadows no longer draw over other cards.
+- **Location update crash:** the app no longer crashes when the location updates.
+
+## [0.5.0] - 2026-04-06
+
+- Upcoming departures from the stops around you in Tallinn, on desktop and Android.
