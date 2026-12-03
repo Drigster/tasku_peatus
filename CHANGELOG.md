@@ -6,6 +6,8 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
 ### Added
 
 - **Stop search:** a Search tab finds any stop that a route serves by name, stop id or

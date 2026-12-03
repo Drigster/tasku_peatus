@@ -2,6 +2,16 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+// The app's version is set once, in Cargo.toml.
+val cargoVersion: String = rootProject.file("../Cargo.toml").readLines()
+    .first { it.startsWith("version = ") }
+    .substringAfter('"').substringBefore('"')
+
+// 1.2.3 becomes 10203, so every release's code is higher than the last.
+val cargoVersionCode: Int = cargoVersion.split('.')
+    .map { it.toInt() }
+    .let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
+
 android {
     namespace = "dev.drigster.taskupeatus"
     compileSdk {
@@ -13,8 +23,8 @@ android {
         applicationId = "dev.drigster.taskupeatus"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = cargoVersionCode
+        versionName = cargoVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
