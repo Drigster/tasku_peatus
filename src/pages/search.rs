@@ -32,7 +32,36 @@ impl Component for Search {
         let ready = radio.slice(DataChannel::StopsUpdate, |s| {
             &s.transit_data.timetable_ready
         });
+        let opened = radio.slice_mut(DataChannel::SearchUpdate, |s| &mut s.opened_stops);
         let mut loading = use_state(|| false);
+
+        // A result the query no longer finds closes, so its live departures
+        // aren't fetched while it can't be seen.
+        use_side_effect({
+            let query = query.clone();
+            let index = index.clone();
+            let mut opened = opened.clone();
+            move || {
+                let typed = query.read().clone();
+                let found: Vec<String> = match &*index.read() {
+                    Some(index) => index
+                        .search(&typed)
+                        .iter()
+                        .map(|stop| stop.stop_id.clone())
+                        .collect(),
+                    None => return,
+                };
+                let still_found: Vec<String> = opened
+                    .read()
+                    .iter()
+                    .filter(|id| found.contains(id))
+                    .cloned()
+                    .collect();
+                if still_found.len() != opened.peek().len() {
+                    opened.set(still_found);
+                }
+            }
+        });
 
         // Loaded once, after the startup refresh, so it reads the current
         // timetables.
@@ -73,6 +102,7 @@ impl Component for Search {
         };
         let typed = query.read().clone();
         let index = index.read().clone();
+        let mut clear_query = query.clone();
 
         let content = match &index {
             None => centred(Some(Loader.into_element()), None),
@@ -107,8 +137,8 @@ impl Component for Search {
                     .padding(4.0)
                     // The input's text inherits this size.
                     .font_size(SEARCH_FONT_SIZE)
-                    .child(
-                        Input::new(query.into_writable())
+                    .child({
+                        let input = Input::new(query.into_writable())
                             .placeholder("Stop name or number")
                             // Coming back to a search, its results show first.
                             .auto_focus(typed.is_empty())
@@ -126,8 +156,26 @@ impl Component for Search {
                             .color(text_primary)
                             .placeholder_color(PLACEHOLDER_COLOR)
                             .border_fill(Color::TRANSPARENT)
-                            .focus_border_fill(Color::from_rgb(30, 110, 160)),
-                    ),
+                            .focus_border_fill(Color::from_rgb(30, 110, 160));
+                        if typed.is_empty() {
+                            input
+                        } else {
+                            input.trailing(
+                                rect()
+                                    .padding((0.0, 10.0, 0.0, 4.0))
+                                    .on_press(move |_| {
+                                        log::info!("Cleared the search");
+                                        clear_query.set(String::new());
+                                    })
+                                    .child(
+                                        SvgViewer::new(lucide::x())
+                                            .color(PLACEHOLDER_COLOR)
+                                            .width(Size::px(SEARCH_FONT_SIZE + 4.0))
+                                            .height(Size::px(SEARCH_FONT_SIZE + 4.0)),
+                                    ),
+                            )
+                        }
+                    }),
             )
             .child(
                 rect()
