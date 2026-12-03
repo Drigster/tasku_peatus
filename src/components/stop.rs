@@ -9,7 +9,9 @@ use freya::{
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    components::{DepartureComponent, DepartureTimes, ScheduledTime, format_time},
+    components::{
+        CARD_LAYER, DepartureComponent, DepartureTimes, ScheduledTime, format_time, shadow_behind,
+    },
     launch_config::DataChannel,
     utils::transit::{
         db::{TimetableEntry, TripRef},
@@ -120,20 +122,14 @@ impl Component for StopComponent {
                     .width(Size::Fill)
                     .height(Size::px(35.0))
                     .margin((0.0, 4.0, 4.0, 4.0))
-                    .corner_radius(6.0)
-                    .shadow(
-                        Shadow::new()
-                            .x(3.0)
-                            .y(3.0)
-                            .blur(6.0)
-                            .color(Color::BLACK.with_a(102)),
-                    )
+                    .child(shadow_behind(6.0))
                     .child(
                         rect()
                             .width(Size::Fill)
                             .height(Size::Fill)
                             .spacing(2.0)
                             .corner_radius(6.0)
+                            .layer(Layer::Relative(CARD_LAYER))
                             .background(primary)
                             .direction(Direction::Horizontal)
                             .content(Content::Flex)
@@ -210,22 +206,14 @@ impl Component for StopComponent {
                             rect()
                                 .width(Size::Fill)
                                 .height(Size::px(70.0))
-                                .spacing(4.0)
-                                .corner_radius(6.0)
-                                .background(primary)
-                                .direction(Direction::Horizontal)
-                                .content(Content::Flex)
-                                .shadow(
-                                    Shadow::new()
-                                        .x(3.0)
-                                        .y(3.0)
-                                        .blur(6.0)
-                                        .color(Color::BLACK.with_a(102)),
-                                )
+                                .child(shadow_behind(6.0))
                                 .child(
                                     rect()
                                         .width(Size::Fill)
                                         .height(Size::Fill)
+                                        .corner_radius(6.0)
+                                        .layer(Layer::Relative(CARD_LAYER))
+                                        .background(primary)
                                         .center()
                                         .child(label().text("No departures")),
                                 )
@@ -327,7 +315,11 @@ pub(crate) fn build_rows(
         {
             Some(index) => index,
             None => {
-                grouped.push((entry.route_type.clone(), cutoff(&entry.route_type), Vec::new()));
+                grouped.push((
+                    entry.route_type.clone(),
+                    cutoff(&entry.route_type),
+                    Vec::new(),
+                ));
                 grouped.len() - 1
             }
         };
@@ -443,7 +435,10 @@ pub(crate) fn build_rows(
             // The soonest arrival, not the first line: a late bus overtaken by
             // the next one leaves the scheduled order and the expected order
             // apart, and the countdown should not depend on the feed's sorting.
-            let first = match live_departures.iter().min_by_key(|departure| departure.until) {
+            let first = match live_departures
+                .iter()
+                .min_by_key(|departure| departure.until)
+            {
                 Some(first) => first,
                 None => continue,
             };
@@ -580,9 +575,11 @@ mod tests {
     ) -> Vec<(RouteType, DepartureTimes)> {
         let conn = test_fixtures::db();
         let siri_id: String = conn
-            .query_row("SELECT siri_id FROM stops WHERE id = ?1", [stop_id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT siri_id FROM stops WHERE id = ?1",
+                [stop_id],
+                |row| row.get(0),
+            )
             .unwrap();
         let timetable = db::stop_timetable(&conn, stop_id, clock.today, clock.weekday).unwrap();
         build_rows(

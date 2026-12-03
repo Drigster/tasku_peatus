@@ -5,7 +5,7 @@ use freya::{
 };
 
 use crate::{
-    components::TripStops,
+    components::{CARD_LAYER, TripStops, shadow_behind},
     launch_config::DataChannel,
     utils::transit::{db::TripRef, parsers::routes::RouteType},
 };
@@ -13,10 +13,6 @@ use crate::{
 /// Depot runs terminate at the depot instead of serving the line, so they are
 /// called out rather than blending into the times list.
 const DEPOT_TIME_COLOR: Color = Color::from_rgb(0x9c, 0x16, 0x30);
-
-/// Paint layer of a departure card relative to its row, above everything in
-/// the trip drawer under it.
-const CARD_LAYER: i16 = 32;
 
 pub(crate) fn format_time(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
@@ -154,147 +150,153 @@ impl Component for DepartureComponent {
                 rect()
                     .width(Size::Fill)
                     .height(Size::px(70.0))
-                    .corner_radius(6.0)
-                    // In front of the trip drawer, which starts behind it.
-                    // Freya adds a layer per nesting level, and the drawer's
-                    // lines sit about ten levels deeper than the card, so a
-                    // small offset would still paint them on top.
-                    .layer(Layer::Relative(CARD_LAYER))
-                    .shadow(
-                        Shadow::new()
-                            .x(3.0)
-                            .y(3.0)
-                            .blur(6.0)
-                            .color(Color::BLACK.with_a(102)),
-                    )
-                    .background(primary)
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .on_press(move |_| expanded.toggle())
+                    .child(shadow_behind(6.0))
                     .child(
                         rect()
+                            .width(Size::Fill)
                             .height(Size::px(70.0))
-                            .width(Size::px(70.0))
-                            .padding(10.0)
-                            .center()
-                            .child(
-                                SvgViewer::new(transport_icon)
-                                    .width(Size::Fill)
-                                    .height(Size::Fill),
-                            ),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .height(Size::Fill)
-                            .spacing(4.0)
-                            .overflow(Overflow::Clip)
-                            .main_align(Alignment::Center)
+                            .corner_radius(6.0)
+                            // In front of the trip drawer, which starts behind it,
+                            // and of every shadow.
+                            .layer(Layer::Relative(CARD_LAYER))
+                            .background(primary)
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .on_press(move |_| expanded.toggle())
                             .child(
                                 rect()
-                                    .spacing(4.0)
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::Center)
+                                    .height(Size::px(70.0))
+                                    .width(Size::px(70.0))
+                                    .padding(10.0)
+                                    .center()
                                     .child(
-                                        rect()
-                                            .width(Size::px(35.0))
-                                            .height(Size::px(20.0))
-                                            .center()
-                                            .background(transport_color)
-                                            .corner_radius(8.0)
-                                            .child(
-                                                label()
-                                                    .color(text_primary)
-                                                    .font_size(13.0)
-                                                    .font_weight(FontWeight::BLACK)
-                                                    .text(self.route_type.get_route().to_string()),
-                                            ),
-                                    )
-                                    .child(
-                                        label()
-                                            .font_size(20.0)
-                                            .font_weight(FontWeight::BOLD)
-                                            .max_lines(1)
-                                            .text(self.departure_times.destination_name.clone()),
+                                        SvgViewer::new(transport_icon)
+                                            .width(Size::Fill)
+                                            .height(Size::Fill),
                                     ),
                             )
-                            .child({
-                                // One span per time so the unconfirmed ones can
-                                // be underlined individually; the separators stay
-                                // undecorated so the rule does not run through
-                                // the commas. Spans inherit the paragraph's
-                                // colour and size and only override decoration.
-                                let mut spans: Vec<Span<'static>> = Vec::new();
-                                for scheduled in &self.departure_times.scheduled_times {
-                                    if !spans.is_empty() {
-                                        spans.push(Span::new(", "));
-                                    }
-
-                                    // The two markers are independent: a depot
-                                    // run can also be unconfirmed.
-                                    let mut span = Span::new(scheduled.text.clone());
-                                    if scheduled.to_depot {
-                                        span = span
-                                            .color(DEPOT_TIME_COLOR)
-                                            .font_weight(FontWeight::BOLD);
-                                    }
-                                    if scheduled.schedule_only {
-                                        span = span.text_decoration(TextDecoration::Underline);
-                                    }
-                                    spans.push(span);
-                                }
-
-                                paragraph()
-                                    .color(text_primary)
-                                    .font_size(15.0)
-                                    .max_lines(1)
-                                    .spans_iter(spans.into_iter())
-                            }),
-                    )
-                    .child({
-                        rect()
-                            .height(Size::px(70.0))
-                            .width(Size::px(70.0))
-                            .center()
-                            .children({
-                                match countdown {
-                                    Some(departure_time) => {
-                                        let (value, unit) = countdown_text(departure_time);
-
-                                        vec![
-                                            label()
-                                                .color(text_primary)
-                                                .font_size(25.0)
-                                                .font_weight(FontWeight::BOLD)
-                                                .text(value)
-                                                .into_element(),
-                                            label()
-                                                .color(text_primary)
-                                                .font_size(14.0)
-                                                .text(unit)
-                                                .into_element(),
-                                        ]
-                                    }
-                                    // A clock time is five characters wide,
-                                    // where a countdown is one or two, so it
-                                    // needs a smaller size to fit the fixed
-                                    // 70px column without wrapping.
-                                    None => vec![
-                                        label()
-                                            .color(text_primary)
-                                            .font_size(20.0)
-                                            .max_lines(1)
-                                            .text(
-                                                self.departure_times
-                                                    .next_scheduled
-                                                    .map(format_time)
-                                                    .unwrap_or_default(),
+                            .child(
+                                rect()
+                                    .width(Size::flex(1.0))
+                                    .height(Size::Fill)
+                                    .spacing(4.0)
+                                    .overflow(Overflow::Clip)
+                                    .main_align(Alignment::Center)
+                                    .child(
+                                        rect()
+                                            .spacing(4.0)
+                                            .direction(Direction::Horizontal)
+                                            .cross_align(Alignment::Center)
+                                            .child(
+                                                rect()
+                                                    .width(Size::px(35.0))
+                                                    .height(Size::px(20.0))
+                                                    .center()
+                                                    .background(transport_color)
+                                                    .corner_radius(8.0)
+                                                    .child(
+                                                        label()
+                                                            .color(text_primary)
+                                                            .font_size(13.0)
+                                                            .font_weight(FontWeight::BLACK)
+                                                            .text(
+                                                                self.route_type
+                                                                    .get_route()
+                                                                    .to_string(),
+                                                            ),
+                                                    ),
                                             )
-                                            .into_element(),
-                                    ],
-                                }
-                            })
-                    }),
+                                            .child(
+                                                label()
+                                                    .font_size(20.0)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .max_lines(1)
+                                                    .text(
+                                                        self.departure_times
+                                                            .destination_name
+                                                            .clone(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child({
+                                        // One span per time so the unconfirmed ones can
+                                        // be underlined individually; the separators stay
+                                        // undecorated so the rule does not run through
+                                        // the commas. Spans inherit the paragraph's
+                                        // colour and size and only override decoration.
+                                        let mut spans: Vec<Span<'static>> = Vec::new();
+                                        for scheduled in &self.departure_times.scheduled_times {
+                                            if !spans.is_empty() {
+                                                spans.push(Span::new(", "));
+                                            }
+
+                                            // The two markers are independent: a depot
+                                            // run can also be unconfirmed.
+                                            let mut span = Span::new(scheduled.text.clone());
+                                            if scheduled.to_depot {
+                                                span = span
+                                                    .color(DEPOT_TIME_COLOR)
+                                                    .font_weight(FontWeight::BOLD);
+                                            }
+                                            if scheduled.schedule_only {
+                                                span =
+                                                    span.text_decoration(TextDecoration::Underline);
+                                            }
+                                            spans.push(span);
+                                        }
+
+                                        paragraph()
+                                            .color(text_primary)
+                                            .font_size(15.0)
+                                            .max_lines(1)
+                                            .spans_iter(spans.into_iter())
+                                    }),
+                            )
+                            .child({
+                                rect()
+                                    .height(Size::px(70.0))
+                                    .width(Size::px(70.0))
+                                    .center()
+                                    .children({
+                                        match countdown {
+                                            Some(departure_time) => {
+                                                let (value, unit) = countdown_text(departure_time);
+
+                                                vec![
+                                                    label()
+                                                        .color(text_primary)
+                                                        .font_size(25.0)
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text(value)
+                                                        .into_element(),
+                                                    label()
+                                                        .color(text_primary)
+                                                        .font_size(14.0)
+                                                        .text(unit)
+                                                        .into_element(),
+                                                ]
+                                            }
+                                            // A clock time is five characters wide,
+                                            // where a countdown is one or two, so it
+                                            // needs a smaller size to fit the fixed
+                                            // 70px column without wrapping.
+                                            None => vec![
+                                                label()
+                                                    .color(text_primary)
+                                                    .font_size(20.0)
+                                                    .max_lines(1)
+                                                    .text(
+                                                        self.departure_times
+                                                            .next_scheduled
+                                                            .map(format_time)
+                                                            .unwrap_or_default(),
+                                                    )
+                                                    .into_element(),
+                                            ],
+                                        }
+                                    })
+                            }),
+                    ),
             )
             // Kept while it closes, then dropped, so a closed row doesn't
             // hold its trip.

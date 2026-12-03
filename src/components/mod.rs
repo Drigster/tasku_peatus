@@ -2,6 +2,8 @@ mod stop;
 pub use stop::*;
 mod departure;
 pub use departure::*;
+mod card;
+pub(crate) use card::*;
 mod loader;
 pub use loader::*;
 mod trip_stops;

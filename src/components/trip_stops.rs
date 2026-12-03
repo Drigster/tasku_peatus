@@ -4,7 +4,7 @@
 use freya::prelude::*;
 
 use crate::{
-    components::format_time,
+    components::{DRAWER_LAYER, format_time, shadow_behind},
     utils::transit::{
         cache::LoadError,
         db::{self, TripRef, TripStop},
@@ -291,25 +291,26 @@ impl Component for TripStops {
         let drawer_height = DRAWER_OVERLAP + content_height + DRAWER_BOTTOM;
         let open = (self.open_percent / 100.0).clamp(0.0, 1.0);
         let shown = DRAWER_OVERLAP + (drawer_height - DRAWER_OVERLAP) * open;
+        let corners = (0.0, 0.0, 6.0, 6.0);
         rect()
             .width(Size::Fill)
             .margin((-DRAWER_OVERLAP, 0.0, 0.0, 0.0))
             .height(Size::px(shown))
-            .corner_radius((0.0, 0.0, 6.0, 6.0))
-            .background(DRAWER_COLOR)
-            .shadow(
-                Shadow::new()
-                    .x(3.0)
-                    .y(3.0)
-                    .blur(6.0)
-                    .color(Color::BLACK.with_a(102)),
-            )
-            .overflow(Overflow::Clip)
+            .child(shadow_behind(corners))
             .child(
                 rect()
                     .width(Size::Fill)
-                    .offset_y(-(drawer_height - shown))
-                    .child(content),
+                    .height(Size::Fill)
+                    .corner_radius(corners)
+                    .layer(Layer::Relative(DRAWER_LAYER))
+                    .background(DRAWER_COLOR)
+                    .overflow(Overflow::Clip)
+                    .child(
+                        rect()
+                            .width(Size::Fill)
+                            .offset_y(-(drawer_height - shown))
+                            .child(content),
+                    ),
             )
             .into_element()
     }
@@ -353,13 +354,14 @@ fn trip_line(
     } else {
         // Ends and the user's stop are rings around a light centre, so they
         // read as places rather than dots.
-        circle.border(
-            Border::new()
-                .fill(circle_color)
-                .width(3.0)
-                .alignment(BorderAlignment::Inner),
-        )
-        .background(DRAWER_COLOR)
+        circle
+            .border(
+                Border::new()
+                    .fill(circle_color)
+                    .width(3.0)
+                    .alignment(BorderAlignment::Inner),
+            )
+            .background(DRAWER_COLOR)
     };
 
     rect()
@@ -432,7 +434,12 @@ mod tests {
             .find(|entry| entry.trip.trip_id == trip_id && entry.minute == at)
             .unwrap()
             .trip;
-        trip_lines(&db::trip_stops(&conn, trip_id).unwrap(), here, "in 3 min", delay)
+        trip_lines(
+            &db::trip_stops(&conn, trip_id).unwrap(),
+            here,
+            "in 3 min",
+            delay,
+        )
     }
 
     fn shown(lines: &[TripLine]) -> Vec<(Place, &str, &str, Option<&str>)> {
@@ -498,7 +505,10 @@ mod tests {
     fn ends_and_the_users_stop_get_bigger_markers() {
         let lines = lines(480, "10002-1", 482, None);
         let markers: Vec<Marker> = (0..lines.len()).map(|i| marker(&lines, i)).collect();
-        assert_eq!(markers, [Marker::End, Marker::Here, Marker::Stop, Marker::End]);
+        assert_eq!(
+            markers,
+            [Marker::End, Marker::Here, Marker::Stop, Marker::End]
+        );
 
         // At the end of the line the user's stop wins over the end.
         let lines = super::tests::lines(480, "10011-1", 492, None);
