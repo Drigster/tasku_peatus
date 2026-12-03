@@ -17,6 +17,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Phones only. Emulators would need x86_64, which roughly doubles
+        // the APK size. Also keeps a stale x86_64 library in jniLibs/ out.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -46,7 +52,6 @@ tasks.register<Exec>("buildRustLibrary") {
     commandLine("cargo", "ndk",
         "-o", "android/app/src/main/jniLibs/",
         "-t", "arm64-v8a",
-        "-t", "x86_64-linux-android",
         "--platform", "31",
         "build", "--lib", "--release")
 }

@@ -14,7 +14,7 @@ fi
 command -v cargo-ndk >/dev/null || die "cargo-ndk is required (cargo install cargo-ndk)"
 
 # The Gradle preBuild step runs cargo-ndk, which always builds the Rust
-# library in release mode for both ABIs.
+# library in release mode for arm64-v8a.
 (cd "$GRADLE_DIR" && ./gradlew "assemble${VARIANT^}")
 
 mkdir -p "$(dirname "$APK")"
