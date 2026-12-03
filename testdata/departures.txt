@@ -1,0 +1,11 @@
+﻿Transport,RouteNum,ExpectedTimeInSeconds,ScheduleTimeInSeconds,28500,version20201024
+stop,1001
+tram,T1,28680,28200,Kadriorg,180,
+bus,5,28860,28800,Kadriorg,360,
+bus,73,29400,29400,Pärnu mnt depoo,900,Z
+tram,T1,30000,30000,Kadriorg,1500,
+bus,5,31500,31500,Kadriorg,3000,
+bus,73,31200,31200,Kadriorg,2700,
+# comment lines are skipped
+stop,9999
+bus,1,28600,28600,Elsewhere,100,

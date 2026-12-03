@@ -1,0 +1,18 @@
+﻿RouteNum;Authority;City;Transport;Operator;ValidityPeriods;SpecialDates;RouteTag;RouteType;Commercial;RouteName;Weekdays;Streets;RouteStops;RouteStopsPlatforms;Pikas2026.9.12
+1;SpecialDates;;;;20811,1,,7;;;;;;;;
+2;;;;;20812;;;;;;;;
+;;;;;20789;;;;;;;;
+5;Tallinna TA;tallinna-linn;bus;Tallinna Linnatranspordi AS;20000;1,7;;a-b;A;Viru - Kadriorg;1234567z;;10001-1,10002-1,10010-1,10011-1;
++480,+30,30,+360,+530,,20000,,0,,12345,2,67,1,12345,1,1234567,,2,,5,,5,2,7,
+;;;;;;;;b-a;A;Kadriorg - Viru;1234567z;;10011-1,10010-1,10001-2;
++600,60,,20000,,0,,1234567,,3,,3,
+;;;;;;;;a-b1;A;Viru - Linnahall;1234567z;;10001-1,10002-1,10010-1;
++495,,20000,,0,,12345,,2,,5,
+;;;;;;;;a-dp;A;Viru - Pärnu mnt depoo;1234567z;;10001-1,10012-1;
+1300,,20000,,0,,1234567,,10,
+T1;;;tram;;20000;2,*,1,7;;a-b;A;Kopli - Kadriorg;1234567z;;10001-1,10011-1;
+470,15,15,100,10,,20000,,0,1,20005,1,0,,12345,3,6,1,7,,4,
+3;;;trol;;20000;1,0;;a-b;A;Viru - Hobujaama;1234567z;;10001-1,10004-1;
+700,0,20,0,10,70,0,,20000,,0,,6,1,7,1,1234,1,5,1,1234,1,12345,1,67,,6,
+9;;;bus;;20000;0;;a-a;A;Viru - Ringi - Viru;1234567z;;10001-1,10013-1,10014-1,10001-1;
+600,60,,20000,,0,,1234567,,5,,5,,5,

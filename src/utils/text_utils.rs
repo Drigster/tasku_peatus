@@ -25,3 +25,32 @@ fn split_with(regex: &Regex, line: &str) -> Vec<String> {
         .map(|c| c.get(2).unwrap().as_str().to_string())
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_csv_line;
+
+    #[test]
+    fn splits_on_the_delimiter_and_keeps_empty_fields() {
+        let parts = parse_csv_line("10001-2;1002;;Viru", ';');
+        assert_eq!(&parts[..4], ["10001-2", "1002", "", "Viru"]);
+
+        let parts = parse_csv_line("bus,73,29400,29400,Pärnu mnt depoo,900,Z", ',');
+        assert_eq!(
+            &parts[..7],
+            ["bus", "73", "29400", "29400", "Pärnu mnt depoo", "900", "Z"]
+        );
+    }
+
+    #[test]
+    fn commas_inside_a_semicolon_line_stay_in_the_field() {
+        let parts = parse_csv_line("a;10001-1,10002-1;b", ';');
+        assert_eq!(&parts[..3], ["a", "10001-1,10002-1", "b"]);
+    }
+
+    #[test]
+    fn other_delimiters_work() {
+        let parts = parse_csv_line("a|b", '|');
+        assert_eq!(&parts[..2], ["a", "b"]);
+    }
+}

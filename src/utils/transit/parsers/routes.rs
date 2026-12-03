@@ -336,6 +336,12 @@ pub async fn get_routes() -> Result<Routes, Box<dyn std::error::Error>> {
     Ok(routes)
 }
 
+/// Parses a `routes.txt` body into the per-stop routes the cache stores.
+#[cfg(test)]
+pub(crate) fn routes_from_feed(data: String) -> Routes {
+    convert_route(parse_routes(data))
+}
+
 fn parse_routes(data: String) -> ParsedRoutes {
     let mut lines = data.lines();
 
@@ -1048,5 +1054,451 @@ fn explode_times(encoded_times: &str) -> ExplodedTimes {
         valid_to,
         low_ground,
         times: timetable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::{self, ROUTES_REAL_EXCERPT_TXT, ROUTES_TXT};
+
+    fn wt(times: u32) -> WeekdaysTime {
+        WeekdaysTime {
+            times,
+            valid_from: 20000,
+            valid_to: 0,
+        }
+    }
+
+    fn minutes(list: &[WeekdaysTime]) -> Vec<u32> {
+        list.iter().map(|time| time.times).collect()
+    }
+
+    /// The route at `stop_id` with this type and destination key.
+    fn route<'a>(
+        routes: &'a Routes,
+        stop_id: &str,
+        route_type: &RouteType,
+        key: &str,
+    ) -> &'a Route {
+        routes[stop_id]
+            .iter()
+            .find(|route| &route.route_type == route_type && route.destination_key == key)
+            .unwrap_or_else(|| panic!("{route_type:?} {key} at {stop_id}"))
+    }
+
+    fn bus(number: &str) -> RouteType {
+        RouteType::Bus(number.to_string())
+    }
+
+    fn raw<'a>(parsed: &'a ParsedRoutes, route_num: &str, route_type: &str) -> &'a RawRoute {
+        parsed
+            .routes
+            .iter()
+            .find(|route| route.route_num == route_num && route.route_type == route_type)
+            .unwrap_or_else(|| panic!("raw route {route_num} {route_type}"))
+    }
+
+    /// Column `trip` of a route's times table: that trip's minute at each stop.
+    fn trip_column(route: &RawRoute, trip: usize) -> Vec<i32> {
+        let times = route.times.as_ref().expect("route has times");
+        times.times.iter().map(|row| row[trip]).collect()
+    }
+
+    // --- SpecialDates ---------------------------------------------------
+
+    #[test]
+    fn special_dates_are_gaps_and_an_empty_entry_repeats_the_gap() {
+        assert_eq!(
+            decode_special_dates("20811,1,,6"),
+            vec![20811, 20812, 20813, 20819]
+        );
+        assert_eq!(decode_special_dates("20812"), vec![20812]);
+    }
+
+    #[test]
+    fn special_date_references_parse_weekday_star_and_clear() {
+        let refs = parse_special_dates_refs("2,*,1,7");
+        assert_eq!(refs.len(), 2);
+        assert_eq!((refs[0].group.as_str(), refs[0].weekday), ("2", None));
+        assert_eq!((refs[1].group.as_str(), refs[1].weekday), ("1", Some(7)));
+
+        assert!(parse_special_dates_refs("0").is_empty());
+        assert!(parse_special_dates_refs("").is_empty());
+    }
+
+    #[test]
+    fn first_special_date_reference_wins_and_star_shields_the_day() {
+        let groups = HashMap::from([("1".to_string(), vec![10, 11]), ("2".to_string(), vec![11])]);
+        let refs = parse_special_dates_refs("2,*,1,7,9,3");
+        let resolved = resolve_special_weekdays(&refs, &groups);
+
+        // Day 11 is in group 2 first, whose `*` keeps the calendar weekday.
+        assert_eq!(resolved, HashMap::from([(10, 7)]));
+    }
+
+    // --- routes.txt parsing --------------------------------------------
+
+    #[test]
+    fn special_date_groups_are_read_and_the_network_wide_row_is_ignored() {
+        let parsed = parse_routes(ROUTES_TXT.to_string());
+
+        assert_eq!(
+            parsed.special_date_groups,
+            HashMap::from([
+                ("1".to_string(), vec![20811, 20812, 20813, 20820]),
+                ("2".to_string(), vec![20812]),
+            ])
+        );
+    }
+
+    #[test]
+    fn routes_are_parsed_with_empty_columns_carried_over() {
+        let parsed = parse_routes(ROUTES_TXT.to_string());
+        assert_eq!(parsed.routes.len(), 7);
+
+        // The SpecialDates block must not leak into the first route.
+        let first = raw(&parsed, "5", "a-b");
+        assert_eq!(first.authority, "Tallinna TA");
+        assert_eq!(first.validity_periods, vec![20000]);
+        assert_eq!(first.route_stops.len(), 4);
+
+        // Variant rows leave everything but their own columns empty.
+        let back = raw(&parsed, "5", "b-a");
+        assert_eq!(back.transport, "bus");
+        assert_eq!(back.route_name, "Kadriorg - Viru");
+        assert_eq!(back.special_dates.len(), 1);
+        assert_eq!(back.route_stops, vec!["10011-1", "10010-1", "10001-2"]);
+
+        let tram = raw(&parsed, "T1", "a-b");
+        assert_eq!(tram.transport, "tram");
+        assert_eq!(tram.authority, "Tallinna TA");
+
+        // `0` clears the special dates carried over from the route before.
+        assert!(raw(&parsed, "9", "a-a").special_dates.is_empty());
+    }
+
+    #[test]
+    fn times_decode_start_times_validity_weekdays_and_low_floor() {
+        let parsed = parse_routes(ROUTES_TXT.to_string());
+
+        let times = raw(&parsed, "5", "a-b").times.clone().unwrap();
+        assert_eq!(times.times[0], vec![480, 510, 540, 900, 1430]);
+        assert_eq!(times.low_ground, vec![true, true, false, true, true]);
+        assert_eq!(times.valid_from, vec![20000; 5]);
+        assert_eq!(times.valid_to, vec![0; 5]);
+        assert_eq!(
+            times.weekdays,
+            vec!["12345", "12345", "67", "12345", "1234567"]
+        );
+
+        let tram = raw(&parsed, "T1", "a-b").times.clone().unwrap();
+        assert_eq!(tram.valid_to, vec![0, 20005, 0, 0, 0]);
+        assert_eq!(tram.weekdays, vec!["12345", "12345", "12345", "6", "7"]);
+    }
+
+    /// The trip view needs each trip's minute at every stop of its variant,
+    /// so the times table has to keep columns intact.
+    #[test]
+    fn trips_keep_their_times_at_every_stop() {
+        let parsed = parse_routes(ROUTES_TXT.to_string());
+
+        let main = raw(&parsed, "5", "a-b");
+        assert_eq!(trip_column(main, 0), vec![480, 482, 487, 492]);
+        assert_eq!(trip_column(main, 2), vec![540, 542, 547, 554]);
+        // Runs past midnight: minutes keep counting instead of wrapping.
+        assert_eq!(trip_column(main, 4), vec![1430, 1432, 1437, 1444]);
+
+        let tram = raw(&parsed, "T1", "a-b");
+        assert_eq!(trip_column(tram, 0), vec![470, 474]);
+
+        // Loop route: Viru is both the first and the last stop.
+        let ring = raw(&parsed, "9", "a-a");
+        assert_eq!(ring.route_stops.first(), ring.route_stops.last());
+        assert_eq!(trip_column(ring, 1), vec![660, 665, 670, 675]);
+    }
+
+    #[test]
+    fn real_feed_excerpt_decodes() {
+        let parsed = parse_routes(ROUTES_REAL_EXCERPT_TXT.to_string());
+        let route = &parsed.routes[0];
+        let times = route.times.as_ref().unwrap();
+
+        assert_eq!(route.route_stops.len(), 16);
+        assert_eq!(times.times.len(), 16, "one row per stop");
+        assert!(times.times.iter().all(|row| row.len() == 3));
+        assert_eq!(times.times[0], vec![1414, 1414, 1414]);
+        assert_eq!(times.weekdays, vec!["12345", "6", "7"]);
+        assert_eq!(times.valid_from, vec![20240; 3]);
+
+        for trip in 0..3 {
+            let column = trip_column(route, trip);
+            assert!(
+                column.windows(2).all(|pair| pair[0] <= pair[1]),
+                "trip {trip} goes back in time: {column:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_length_blocks_fill_the_rest_on_an_empty_count() {
+        let mut malformed = Vec::new();
+
+        let tokens = ["5", "2", "7", "", "next"];
+        let mut cursor = 0;
+        assert_eq!(
+            decode_rle_i32(&tokens, &mut cursor, 4, &mut malformed),
+            vec![5, 5, 7, 7]
+        );
+        assert_eq!(tokens[cursor], "next");
+
+        // A short block is padded rather than left short.
+        let tokens = ["5", "1"];
+        let mut cursor = 0;
+        assert_eq!(
+            decode_rle_i32(&tokens, &mut cursor, 3, &mut malformed),
+            vec![5, 0, 0]
+        );
+
+        let tokens = ["12345", "1", "67", ""];
+        let mut cursor = 0;
+        assert_eq!(
+            decode_rle_string(&tokens, &mut cursor, 3, &mut malformed),
+            vec!["12345", "67", "67"]
+        );
+        assert!(malformed.is_empty());
+    }
+
+    #[test]
+    fn malformed_tokens_count_as_zero() {
+        let times = explode_times("10,x,,20000,,0,,1234567,,");
+        assert_eq!(times.times[0], vec![10, 10]);
+    }
+
+    // --- per-stop conversion -------------------------------------------
+
+    #[test]
+    fn each_stop_gets_one_route_per_type_and_destination() {
+        let routes = test_fixtures::routes();
+
+        let mut at_viru: Vec<(String, String)> = routes["10001-1"]
+            .iter()
+            .map(|route| {
+                (
+                    route.route_type.get_route().to_string(),
+                    route.destination_key.clone(),
+                )
+            })
+            .collect();
+        at_viru.sort();
+        assert_eq!(
+            at_viru,
+            [
+                ("3", "b"),
+                ("5", "b"),
+                ("5", "b1"),
+                ("5", "dp"),
+                ("9", "a"),
+                ("T1", "b")
+            ]
+            .map(|(route, key)| (route.to_string(), key.to_string()))
+        );
+
+        let main = route(&routes, "10001-1", &bus("5"), "b");
+        assert_eq!(main.destination_name, "Kadriorg");
+        assert_eq!(main.route_name, "Viru - Kadriorg");
+        assert!(!main.is_night);
+
+        let depot = route(&routes, "10001-1", &bus("5"), DEPOT_DESTINATION_KEY);
+        assert_eq!(depot.destination_name, "Pärnu mnt depoo");
+
+        // Every stop a route lists is a key, including the last one.
+        for stop_id in [
+            "10002-1", "10010-1", "10011-1", "10012-1", "10013-1", "10014-1", "10004-1", "10001-2",
+        ] {
+            assert!(routes.contains_key(stop_id), "{stop_id}");
+        }
+    }
+
+    #[test]
+    fn times_are_bucketed_by_weekday_and_sorted() {
+        let routes = test_fixtures::routes();
+
+        let main = route(&routes, "10001-1", &bus("5"), "b");
+        assert_eq!(
+            minutes(&main.weekdays_times[&Weekdays::Workdays]),
+            vec![480, 510, 900]
+        );
+        assert_eq!(
+            minutes(&main.weekdays_times[&Weekdays::Weekends]),
+            vec![540]
+        );
+        assert_eq!(minutes(&main.weekdays_times[&Weekdays::All]), vec![1430]);
+
+        // Times at later stops come from the same trips.
+        let at_kadriorg = route(&routes, "10011-1", &bus("5"), "b");
+        assert_eq!(
+            minutes(&at_kadriorg.weekdays_times[&Weekdays::Workdays]),
+            vec![492, 522, 914]
+        );
+        assert_eq!(
+            minutes(&at_kadriorg.weekdays_times[&Weekdays::All]),
+            vec![1444]
+        );
+
+        // Validity windows travel with each time.
+        let tram = route(&routes, "10001-1", &RouteType::Tram("T1".into()), "b");
+        let expired = tram.weekdays_times[&Weekdays::Workdays]
+            .iter()
+            .find(|time| time.times == 485)
+            .unwrap();
+        assert_eq!((expired.valid_from, expired.valid_to), (20000, 20005));
+    }
+
+    #[test]
+    fn shared_times_fold_into_the_wider_bucket() {
+        let routes = test_fixtures::routes();
+        let trol = route(&routes, "10001-1", &RouteType::Trol("3".into()), "b");
+        let buckets = &trol.weekdays_times;
+
+        // 700 ran on Saturday and Sunday, 720 on every workday, 800 on both
+        // workdays and weekends; only 730 (Monday to Thursday) stays split.
+        assert_eq!(minutes(&buckets[&Weekdays::Weekends]), vec![700]);
+        assert_eq!(minutes(&buckets[&Weekdays::Workdays]), vec![720]);
+        assert_eq!(minutes(&buckets[&Weekdays::All]), vec![800]);
+        for day in 1..=4 {
+            assert_eq!(minutes(&buckets[&Weekdays::Other(day)]), vec![730]);
+        }
+        for gone in [Weekdays::Other(5), Weekdays::Saturday, Weekdays::Sunday] {
+            assert!(!buckets.contains_key(&gone), "{gone:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_visited_twice_gets_both_passes() {
+        let routes = test_fixtures::routes();
+        let ring = route(&routes, "10001-1", &bus("9"), "a");
+        assert_eq!(
+            minutes(&ring.weekdays_times[&Weekdays::All]),
+            vec![600, 615, 660, 675]
+        );
+    }
+
+    #[test]
+    fn take_common_matches_duplicates_one_to_one() {
+        let mut a = vec![wt(1), wt(2), wt(2), wt(5)];
+        let mut b = vec![wt(2), wt(3), wt(5), wt(5)];
+        let common = take_common(&mut [&mut a, &mut b]);
+
+        assert_eq!(minutes(&common), vec![2, 5]);
+        assert_eq!(minutes(&a), vec![1, 2]);
+        assert_eq!(minutes(&b), vec![3, 5]);
+    }
+
+    #[test]
+    fn folding_keeps_target_sorted_when_it_already_has_times() {
+        let mut buckets = HashMap::from([
+            (Weekdays::Saturday, vec![wt(10), wt(30)]),
+            (Weekdays::Sunday, vec![wt(10)]),
+            (Weekdays::Weekends, vec![wt(5), wt(20)]),
+        ]);
+        fold_weekday_buckets(&mut buckets);
+
+        assert_eq!(minutes(&buckets[&Weekdays::Weekends]), vec![5, 10, 20]);
+        assert_eq!(minutes(&buckets[&Weekdays::Saturday]), vec![30]);
+        assert!(!buckets.contains_key(&Weekdays::Sunday));
+    }
+
+    // --- special dates on converted routes ------------------------------
+
+    #[test]
+    fn special_dates_resolve_per_route() {
+        let routes = test_fixtures::routes();
+        let main = route(&routes, "10001-1", &bus("5"), "b");
+        let tram = route(&routes, "10001-1", &RouteType::Tram("T1".into()), "b");
+        let trol = route(&routes, "10001-1", &RouteType::Trol("3".into()), "b");
+        let ring = route(&routes, "10001-1", &bus("9"), "a");
+
+        assert_eq!(
+            main.special_weekdays,
+            HashMap::from([(20811, 7), (20812, 7), (20813, 7), (20820, 7)])
+        );
+        // 20812 is in group 2 first, whose `*` keeps the calendar weekday.
+        assert_eq!(
+            tram.special_weekdays,
+            HashMap::from([(20811, 7), (20813, 7), (20820, 7)])
+        );
+        assert_eq!(
+            trol.special_weekdays,
+            HashMap::from([(20811, 0), (20812, 0), (20813, 0), (20820, 0)])
+        );
+        assert!(ring.special_weekdays.is_empty());
+
+        assert_eq!(tram.effective_weekday(20812, 5), Some(5));
+        assert_eq!(tram.effective_weekday(20811, 4), Some(7));
+        assert_eq!(trol.effective_weekday(20811, 4), None);
+        assert_eq!(main.effective_weekday(20789, 3), Some(3));
+    }
+
+    // --- small types ----------------------------------------------------
+
+    #[test]
+    fn weekday_buckets_cover_the_right_days() {
+        let cases = [
+            (Weekdays::Workdays, [1, 2, 3, 4, 5].as_slice()),
+            (Weekdays::Weekends, &[6, 7]),
+            (Weekdays::Saturday, &[6]),
+            (Weekdays::Sunday, &[7]),
+            (Weekdays::All, &[1, 2, 3, 4, 5, 6, 7]),
+            (Weekdays::Other(3), &[3]),
+        ];
+        for (bucket, days) in cases {
+            for day in 0..=8 {
+                assert_eq!(
+                    bucket.is_nth_day(day),
+                    days.contains(&day),
+                    "{bucket:?} day {day}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn route_types_come_from_the_transport_column() {
+        let cases = [
+            ("metro", RouteType::Metro("1".into())),
+            ("bus", RouteType::Bus("1".into())),
+            ("nightbus", RouteType::NightBus("1".into())),
+            ("trol", RouteType::Trol("1".into())),
+            ("tram", RouteType::Tram("1".into())),
+            ("regionalbus", RouteType::RegionalBus("1".into())),
+            ("suburbanbus", RouteType::SuburbanBus("1".into())),
+            ("commercialbus", RouteType::CommercialBus("1".into())),
+            ("intercitybus", RouteType::IntercityBus("1".into())),
+            ("internationalbus", RouteType::InternationalBus("1".into())),
+            ("seasonalbus", RouteType::SeasonalBus("1".into())),
+            ("expressbus", RouteType::ExpressBus("1".into())),
+            ("minibus", RouteType::MiniBus("1".into())),
+            ("train", RouteType::Train("1".into())),
+            ("plane", RouteType::Plane("1".into())),
+            ("festival", RouteType::Festival("1".into())),
+            ("eventbus", RouteType::EventBus("1".into())),
+            ("ferry", RouteType::Ferry("1".into())),
+            ("aquabus", RouteType::Aquabus("1".into())),
+            ("hovercraft", RouteType::Unknown("1".into())),
+        ];
+        for (transport, expected) in cases {
+            let route_type = RouteType::from((transport.to_string(), "1".to_string()));
+            assert_eq!(route_type, expected);
+            assert_eq!(route_type.get_route(), "1");
+        }
+    }
+
+    #[test]
+    fn routes_survive_the_cache_round_trip() {
+        let routes = test_fixtures::routes();
+        let bytes = to_vec(&routes).unwrap();
+        let decoded: Routes = from_slice(&bytes).unwrap();
+        assert_eq!(decoded, routes);
     }
 }
