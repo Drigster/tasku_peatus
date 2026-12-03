@@ -416,7 +416,10 @@ pub(crate) fn build_rows(
 
     if let Some(stop_departures) = stop_departures {
         for (route_type, live_departures) in stop_departures {
-            let first = match live_departures.first() {
+            // The soonest arrival, not the first line: a late bus overtaken by
+            // the next one leaves the scheduled order and the expected order
+            // apart, and the countdown should not depend on the feed's sorting.
+            let first = match live_departures.iter().min_by_key(|departure| departure.until) {
                 Some(first) => first,
                 None => continue,
             };
@@ -500,7 +503,7 @@ mod tests {
         test_fixtures::{
             self, HOLIDAY_GROUP_1, HOLIDAY_GROUPS_1_AND_2, SATURDAY, WEDNESDAY, clock,
         },
-        utils::transit::parsers::departures::Departures,
+        utils::transit::parsers::departures::{Departures, parse_departures},
     };
 
     fn bus(number: &str) -> RouteType {
@@ -603,6 +606,36 @@ mod tests {
         assert_eq!(tram.until, Some(180));
         assert_eq!(tram.next_scheduled, Some(470));
         assert_eq!(tram.destination_name, "Kadriorg");
+    }
+
+    /// A live feed for Viru (siri 1001) with the given departure lines.
+    fn viru_feed(lines: &str) -> Departures {
+        let body = format!(
+            "Transport,RouteNum,ExpectedTimeInSeconds,ScheduleTimeInSeconds,0,version20201024\n\
+             stop,1001\n{lines}"
+        );
+        parse_departures(&[(vec!["1001".to_string()], body)])
+            .expect("feed parses")
+            .0
+    }
+
+    #[test]
+    fn an_overtaken_late_bus_does_not_set_the_countdown() {
+        // 08:12: the 08:00 is 20 min late and the 08:15 overtakes it. The feed
+        // lines are in scheduled order on purpose: the countdown must follow
+        // the soonest arrival whatever the order.
+        let live = viru_feed(
+            "bus,5,30000,28800,Kadriorg,480,\n\
+             bus,5,29640,29700,Linnahall,120,\n",
+        );
+        let rows = rows_at("10001-1", &live, clock(WEDNESDAY, 3, 8, 12));
+        let bus = row(&rows, &bus("5"));
+
+        assert_eq!(bus.until, Some(120));
+        assert_eq!(bus.destination_name, "Linnahall");
+        // The times stay in timetable order, both confirmed.
+        assert_eq!(&texts(bus)[..2], ["08:00", "08:15"]);
+        assert_eq!(&schedule_only(bus)[..2], [false, false]);
     }
 
     #[test]
