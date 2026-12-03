@@ -6,10 +6,16 @@ use freya::{
     radio::use_radio,
 };
 
+use std::collections::{HashMap, HashSet};
+
 use crate::{
     components::{DepartureComponent, DepartureTimes, ScheduledTime, format_time},
     launch_config::DataChannel,
-    utils::transit::parsers::routes::{DEPOT_DESTINATION_KEY, RouteType},
+    utils::transit::parsers::{
+        departures::Departure,
+        routes::{DEPOT_DESTINATION_KEY, RouteType},
+        stops::Stop,
+    },
 };
 
 /// Days between chrono's "days from CE" epoch and the epoch the transit feed
@@ -91,240 +97,13 @@ impl Component for StopComponent {
             None => return rect().child(label().text("No stop data")),
         };
 
-        // Resolve the clock once. This used to be `Local::now()` three times per
-        // timetable entry — hundreds to thousands of local-timezone lookups per
-        // render — plus two `NaiveDate` constructions per entry to compare
-        // validity windows. The feed already stores those windows as day
-        // numbers, so converting today into the same integer domain lets the
-        // comparison be plain integer arithmetic.
-        let now = Local::now();
-        let now_minutes = now.num_seconds_from_midnight() / 60;
-        let weekday = now.weekday().num_days_from_monday() as u8 + 1;
-        let today = (now.num_days_from_ce() - FEED_DAY_EPOCH_OFFSET) as u32;
-
         let departures = departures_slice.read();
-        let stop_departures = departures.get(&stop_data.siri_id);
-        let depot_destinations = &data.transit_data.depot_destinations;
-
-        // A stop serves one row per route, but the feed defines a route once per
-        // variant and `convert_route` dedups on (route_type, destination_key) —
-        // so the same line can appear several times here, sometimes even with
-        // the same destination name. Group by route and merge the variants.
-        let mut grouped: Vec<(RouteType, Vec<Upcoming>)> = Vec::new();
-
-        for route in &stop_data.routes {
-            let mut upcoming: Vec<Upcoming> = Vec::new();
-            let live = stop_departures.and_then(|live| live.get(&route.route_type));
-
-            // A late departure has not left yet, but its timetabled minute is
-            // already in the past. Dropping it would leave the countdown — which
-            // is still ticking down to that very departure — with no scheduled
-            // time beside it, so the feed's earliest pending entry lowers the
-            // cutoff when it has fallen behind.
-            let earliest_live = live.and_then(|departures| {
-                departures
-                    .iter()
-                    .map(|departure| u32::from(departure.scheduled_time))
-                    .min()
-            });
-            let cutoff = match earliest_live {
-                Some(earliest) if earliest <= now_minutes => earliest.saturating_sub(1),
-                _ => now_minutes,
-            };
-
-            // Holidays and similar dates swap in another weekday's timetable,
-            // or take the route out of service altogether.
-            let route_weekday_today = route.effective_weekday(today, weekday);
-
-            for (route_weekday, times) in route.weekdays_times.iter() {
-                if !route_weekday_today.is_some_and(|day| route_weekday.is_nth_day(day)) {
-                    continue;
-                }
-
-                // `convert_route` leaves each bucket sorted by time, so skip the
-                // past in O(log n) and keep only what is actually displayed
-                // rather than collecting every remaining departure of the day.
-                let start = times.partition_point(|time| time.times <= cutoff);
-
-                upcoming.extend(
-                    times[start..]
-                        .iter()
-                        .filter(|time| {
-                            // Past minutes survive only while the feed still
-                            // lists them, so a merely-missed departure stays out.
-                            (time.times > now_minutes
-                                || live.is_some_and(|departures| {
-                                    departures.iter().any(|departure| {
-                                        u32::from(departure.scheduled_time) == time.times
-                                    })
-                                }))
-                                && time.valid_from <= today
-                                && (time.valid_to == 0 || time.valid_to >= today)
-                        })
-                        .map(|time| Upcoming {
-                            minutes: time.times,
-                            destination_name: route.destination_name.as_str(),
-                            to_depot: route.destination_key == DEPOT_DESTINATION_KEY,
-                        })
-                        .take(DISPLAYED_SCHEDULED_TIMES),
-                );
-            }
-
-            match grouped
-                .iter_mut()
-                .find(|(known, _)| known == &route.route_type)
-            {
-                Some((_, merged)) => merged.extend(upcoming),
-                None => grouped.push((route.route_type.clone(), upcoming)),
-            }
-        }
-
-        let mut rows: Vec<(RouteType, DepartureTimes)> = Vec::with_capacity(grouped.len());
-
-        for (route_type, mut upcoming) in grouped {
-            let live = stop_departures.and_then(|live| live.get(&route_type));
-
-            // Whatever the feed returns is still to come, so it has to appear
-            // even when its scheduled minute has already passed and even when
-            // the timetable has no entry for it (an extra run, or one filtered
-            // out by weekday or validity). The timetable pass above already
-            // covered the entries it does know about, which is where the
-            // destination and depot flag come from; anything left is added here
-            // from the feed itself.
-            if let Some(departures) = live {
-                for departure in departures {
-                    let minutes = u32::from(departure.scheduled_time);
-                    if upcoming.iter().any(|known| known.minutes == minutes) {
-                        continue;
-                    }
-
-                    upcoming.push(Upcoming {
-                        minutes,
-                        destination_name: departure.destination_name.as_str(),
-                        to_depot: depot_destinations.contains(&departure.destination_name),
-                    });
-                }
-            }
-
-            // Each variant contributed its own earliest few, and more than one
-            // weekday bucket can match, so order the merged list before cutting
-            // it down. Taking the earliest overall is still correct because the
-            // global earliest must come from some variant's earliest.
-            upcoming.sort_by_key(|upcoming| upcoming.minutes);
-            upcoming.truncate(DISPLAYED_SCHEDULED_TIMES);
-
-            // The destination shown is the one the *next* departure is headed
-            // to, so it follows the merged timeline rather than being fixed to
-            // whichever variant happened to come first in the data.
-            let next = upcoming.first();
-
-            // A departure the live feed reports is confirmed; one it does not
-            // mention is schedule-only and gets underlined.
-            let scheduled_times: Vec<ScheduledTime> = upcoming
-                .iter()
-                .map(|upcoming| ScheduledTime {
-                    text: format_time(upcoming.minutes),
-                    schedule_only: !live.is_some_and(|departures| {
-                        departures.iter().any(|departure| {
-                            u32::from(departure.scheduled_time) == upcoming.minutes
-                        })
-                    }),
-                    to_depot: upcoming.to_depot,
-                })
-                .collect();
-
-            let destination_name = next
-                .map(|next| next.destination_name.to_string())
-                .unwrap_or_default();
-            let next_scheduled = next.map(|next| next.minutes);
-
-            rows.push((
-                route_type,
-                DepartureTimes {
-                    destination_name,
-                    until: None,
-                    extra_data: None,
-                    next_scheduled,
-                    scheduled_times,
-                },
-            ));
-        }
-
-        if let Some(stop_departures) = stop_departures {
-            for (route_type, live_departures) in stop_departures {
-                let first = match live_departures.first() {
-                    Some(first) => first,
-                    None => continue,
-                };
-
-                if let Some((_, row)) = rows.iter_mut().find(|(known, _)| known == route_type) {
-                    // Live data describes the next departure, so it also decides
-                    // which destination the row shows.
-                    row.destination_name = first.destination_name.clone();
-                    row.until = Some(first.until);
-                    row.extra_data = first.extra_data.clone();
-                } else {
-                    // Same rule: everything the feed returns is kept, whether
-                    // or not its scheduled minute has already passed. This route
-                    // has no timetable entry at this stop, so the depot flag can
-                    // only come from the destination name the feed reports.
-                    let mut live_times: Vec<(u32, bool)> = live_departures
-                        .iter()
-                        .map(|departure| {
-                            (
-                                u32::from(departure.scheduled_time),
-                                depot_destinations.contains(&departure.destination_name),
-                            )
-                        })
-                        .collect();
-                    live_times.sort_unstable();
-                    live_times.dedup_by_key(|(minutes, _)| *minutes);
-                    live_times.truncate(DISPLAYED_SCHEDULED_TIMES);
-
-                    rows.push((
-                        route_type.clone(),
-                        DepartureTimes {
-                            destination_name: first.destination_name.clone(),
-                            until: Some(first.until),
-                            extra_data: first.extra_data.clone(),
-                            next_scheduled: live_times.first().map(|(minutes, _)| *minutes),
-                            scheduled_times: live_times
-                                .into_iter()
-                                .map(|(minutes, to_depot)| ScheduledTime {
-                                    text: format_time(minutes),
-                                    schedule_only: false,
-                                    to_depot,
-                                })
-                                .collect(),
-                        },
-                    ));
-                }
-            }
-        }
-
-        rows.retain(|(_, times)| times.next_scheduled.is_some() || times.until.is_some());
-
-        // Order by how soon each row departs. A live row knows that directly; a
-        // schedule-only row derives it from its next timetabled minute, so the
-        // two kinds interleave properly instead of every schedule-only row
-        // (which used to share `until == 0`) sinking to the top.
-        let seconds_away = |times: &DepartureTimes| match times.until {
-            Some(until) => until,
-            None => times
-                .next_scheduled
-                .map(|minute| minute.saturating_sub(now_minutes) * 60)
-                .unwrap_or(u32::MAX),
-        };
-
-        // Ties are broken explicitly: the previous ordering fell back to
-        // `HashMap` iteration order, which is reseeded per map and so
-        // reshuffled the visible list on every render.
-        rows.sort_by(|a, b| {
-            seconds_away(&a.1)
-                .cmp(&seconds_away(&b.1))
-                .then_with(|| a.1.next_scheduled.cmp(&b.1.next_scheduled))
-                .then_with(|| a.0.get_route().cmp(b.0.get_route()))
-        });
+        let rows = build_rows(
+            stop_data,
+            departures.get(&stop_data.siri_id),
+            &data.transit_data.depot_destinations,
+            ServiceClock::now(),
+        );
 
         rect()
             .width(Size::Fill)
@@ -446,5 +225,534 @@ impl Component for StopComponent {
                         ]
                     }),
             )
+    }
+}
+
+/// The service day and time the timetable is read against.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ServiceClock {
+    /// Minutes since local midnight.
+    pub(crate) now_minutes: u32,
+    /// 1 = Monday … 7 = Sunday.
+    pub(crate) weekday: u8,
+    /// Feed day number, the domain of `valid_from` / `valid_to`.
+    pub(crate) today: u32,
+}
+
+impl ServiceClock {
+    pub(crate) fn now() -> Self {
+        // Resolve the clock once. This used to be `Local::now()` three times per
+        // timetable entry — hundreds to thousands of local-timezone lookups per
+        // render — plus two `NaiveDate` constructions per entry to compare
+        // validity windows. The feed already stores those windows as day
+        // numbers, so converting today into the same integer domain lets the
+        // comparison be plain integer arithmetic.
+        let now = Local::now();
+        Self {
+            now_minutes: now.num_seconds_from_midnight() / 60,
+            weekday: now.weekday().num_days_from_monday() as u8 + 1,
+            today: (now.num_days_from_ce() - FEED_DAY_EPOCH_OFFSET) as u32,
+        }
+    }
+}
+
+/// Builds a stop's departure rows: one per route, merging the timetable with
+/// the live feed, ordered by how soon each departs.
+pub(crate) fn build_rows(
+    stop_data: &Stop,
+    stop_departures: Option<&HashMap<RouteType, Vec<Departure>>>,
+    depot_destinations: &HashSet<String>,
+    clock: ServiceClock,
+) -> Vec<(RouteType, DepartureTimes)> {
+    let ServiceClock {
+        now_minutes,
+        weekday,
+        today,
+    } = clock;
+
+    // A stop serves one row per route, but the feed defines a route once per
+    // variant and `convert_route` dedups on (route_type, destination_key) —
+    // so the same line can appear several times here, sometimes even with
+    // the same destination name. Group by route and merge the variants.
+    let mut grouped: Vec<(RouteType, Vec<Upcoming>)> = Vec::new();
+
+    for route in &stop_data.routes {
+        let mut upcoming: Vec<Upcoming> = Vec::new();
+        let live = stop_departures.and_then(|live| live.get(&route.route_type));
+
+        // A late departure has not left yet, but its timetabled minute is
+        // already in the past. Dropping it would leave the countdown — which
+        // is still ticking down to that very departure — with no scheduled
+        // time beside it, so the feed's earliest pending entry lowers the
+        // cutoff when it has fallen behind.
+        let earliest_live = live.and_then(|departures| {
+            departures
+                .iter()
+                .map(|departure| u32::from(departure.scheduled_time))
+                .min()
+        });
+        let cutoff = match earliest_live {
+            Some(earliest) if earliest <= now_minutes => earliest.saturating_sub(1),
+            _ => now_minutes,
+        };
+
+        // Holidays and similar dates swap in another weekday's timetable,
+        // or take the route out of service altogether.
+        let route_weekday_today = route.effective_weekday(today, weekday);
+
+        for (route_weekday, times) in route.weekdays_times.iter() {
+            if !route_weekday_today.is_some_and(|day| route_weekday.is_nth_day(day)) {
+                continue;
+            }
+
+            // `convert_route` leaves each bucket sorted by time, so skip the
+            // past in O(log n) and keep only what is actually displayed
+            // rather than collecting every remaining departure of the day.
+            let start = times.partition_point(|time| time.times <= cutoff);
+
+            upcoming.extend(
+                times[start..]
+                    .iter()
+                    .filter(|time| {
+                        // Past minutes survive only while the feed still
+                        // lists them, so a merely-missed departure stays out.
+                        (time.times > now_minutes
+                            || live.is_some_and(|departures| {
+                                departures.iter().any(|departure| {
+                                    u32::from(departure.scheduled_time) == time.times
+                                })
+                            }))
+                            && time.valid_from <= today
+                            && (time.valid_to == 0 || time.valid_to >= today)
+                    })
+                    .map(|time| Upcoming {
+                        minutes: time.times,
+                        destination_name: route.destination_name.as_str(),
+                        to_depot: route.destination_key == DEPOT_DESTINATION_KEY,
+                    })
+                    .take(DISPLAYED_SCHEDULED_TIMES),
+            );
+        }
+
+        match grouped
+            .iter_mut()
+            .find(|(known, _)| known == &route.route_type)
+        {
+            Some((_, merged)) => merged.extend(upcoming),
+            None => grouped.push((route.route_type.clone(), upcoming)),
+        }
+    }
+
+    let mut rows: Vec<(RouteType, DepartureTimes)> = Vec::with_capacity(grouped.len());
+
+    for (route_type, mut upcoming) in grouped {
+        let live = stop_departures.and_then(|live| live.get(&route_type));
+
+        // Whatever the feed returns is still to come, so it has to appear
+        // even when its scheduled minute has already passed and even when
+        // the timetable has no entry for it (an extra run, or one filtered
+        // out by weekday or validity). The timetable pass above already
+        // covered the entries it does know about, which is where the
+        // destination and depot flag come from; anything left is added here
+        // from the feed itself.
+        if let Some(departures) = live {
+            for departure in departures {
+                let minutes = u32::from(departure.scheduled_time);
+                if upcoming.iter().any(|known| known.minutes == minutes) {
+                    continue;
+                }
+
+                upcoming.push(Upcoming {
+                    minutes,
+                    destination_name: departure.destination_name.as_str(),
+                    to_depot: depot_destinations.contains(&departure.destination_name),
+                });
+            }
+        }
+
+        // Each variant contributed its own earliest few, and more than one
+        // weekday bucket can match, so order the merged list before cutting
+        // it down. Taking the earliest overall is still correct because the
+        // global earliest must come from some variant's earliest.
+        upcoming.sort_by_key(|upcoming| upcoming.minutes);
+        upcoming.truncate(DISPLAYED_SCHEDULED_TIMES);
+
+        // The destination shown is the one the *next* departure is headed
+        // to, so it follows the merged timeline rather than being fixed to
+        // whichever variant happened to come first in the data.
+        let next = upcoming.first();
+
+        // A departure the live feed reports is confirmed; one it does not
+        // mention is schedule-only and gets underlined.
+        let scheduled_times: Vec<ScheduledTime> = upcoming
+            .iter()
+            .map(|upcoming| ScheduledTime {
+                text: format_time(upcoming.minutes),
+                schedule_only: !live.is_some_and(|departures| {
+                    departures
+                        .iter()
+                        .any(|departure| u32::from(departure.scheduled_time) == upcoming.minutes)
+                }),
+                to_depot: upcoming.to_depot,
+            })
+            .collect();
+
+        let destination_name = next
+            .map(|next| next.destination_name.to_string())
+            .unwrap_or_default();
+        let next_scheduled = next.map(|next| next.minutes);
+
+        rows.push((
+            route_type,
+            DepartureTimes {
+                destination_name,
+                until: None,
+                extra_data: None,
+                next_scheduled,
+                scheduled_times,
+            },
+        ));
+    }
+
+    if let Some(stop_departures) = stop_departures {
+        for (route_type, live_departures) in stop_departures {
+            let first = match live_departures.first() {
+                Some(first) => first,
+                None => continue,
+            };
+
+            if let Some((_, row)) = rows.iter_mut().find(|(known, _)| known == route_type) {
+                // Live data describes the next departure, so it also decides
+                // which destination the row shows.
+                row.destination_name = first.destination_name.clone();
+                row.until = Some(first.until);
+                row.extra_data = first.extra_data.clone();
+            } else {
+                // Same rule: everything the feed returns is kept, whether
+                // or not its scheduled minute has already passed. This route
+                // has no timetable entry at this stop, so the depot flag can
+                // only come from the destination name the feed reports.
+                let mut live_times: Vec<(u32, bool)> = live_departures
+                    .iter()
+                    .map(|departure| {
+                        (
+                            u32::from(departure.scheduled_time),
+                            depot_destinations.contains(&departure.destination_name),
+                        )
+                    })
+                    .collect();
+                live_times.sort_unstable();
+                live_times.dedup_by_key(|(minutes, _)| *minutes);
+                live_times.truncate(DISPLAYED_SCHEDULED_TIMES);
+
+                rows.push((
+                    route_type.clone(),
+                    DepartureTimes {
+                        destination_name: first.destination_name.clone(),
+                        until: Some(first.until),
+                        extra_data: first.extra_data.clone(),
+                        next_scheduled: live_times.first().map(|(minutes, _)| *minutes),
+                        scheduled_times: live_times
+                            .into_iter()
+                            .map(|(minutes, to_depot)| ScheduledTime {
+                                text: format_time(minutes),
+                                schedule_only: false,
+                                to_depot,
+                            })
+                            .collect(),
+                    },
+                ));
+            }
+        }
+    }
+
+    rows.retain(|(_, times)| times.next_scheduled.is_some() || times.until.is_some());
+
+    // Order by how soon each row departs. A live row knows that directly; a
+    // schedule-only row derives it from its next timetabled minute, so the
+    // two kinds interleave properly instead of every schedule-only row
+    // (which used to share `until == 0`) sinking to the top.
+    let seconds_away = |times: &DepartureTimes| match times.until {
+        Some(until) => until,
+        None => times
+            .next_scheduled
+            .map(|minute| minute.saturating_sub(now_minutes) * 60)
+            .unwrap_or(u32::MAX),
+    };
+
+    // Ties are broken explicitly: the previous ordering fell back to
+    // `HashMap` iteration order, which is reseeded per map and so
+    // reshuffled the visible list on every render.
+    rows.sort_by(|a, b| {
+        seconds_away(&a.1)
+            .cmp(&seconds_away(&b.1))
+            .then_with(|| a.1.next_scheduled.cmp(&b.1.next_scheduled))
+            .then_with(|| a.0.get_route().cmp(b.0.get_route()))
+    });
+
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        test_fixtures::{
+            self, HOLIDAY_GROUP_1, HOLIDAY_GROUPS_1_AND_2, SATURDAY, WEDNESDAY, clock,
+        },
+        utils::transit::parsers::departures::Departures,
+    };
+
+    fn bus(number: &str) -> RouteType {
+        RouteType::Bus(number.into())
+    }
+    fn tram(number: &str) -> RouteType {
+        RouteType::Tram(number.into())
+    }
+    fn trol(number: &str) -> RouteType {
+        RouteType::Trol(number.into())
+    }
+
+    /// Rows for `stop_id` at `clock`, with `live` as the departures feed.
+    fn rows_at(
+        stop_id: &str,
+        live: &Departures,
+        clock: ServiceClock,
+    ) -> Vec<(RouteType, DepartureTimes)> {
+        let data = test_fixtures::transit_data();
+        let stop = &data.stops[stop_id];
+        build_rows(
+            stop,
+            live.get(&stop.siri_id),
+            &data.depot_destinations,
+            clock,
+        )
+    }
+
+    fn order(rows: &[(RouteType, DepartureTimes)]) -> Vec<RouteType> {
+        rows.iter()
+            .map(|(route_type, _)| route_type.clone())
+            .collect()
+    }
+
+    fn row<'a>(
+        rows: &'a [(RouteType, DepartureTimes)],
+        route_type: &RouteType,
+    ) -> &'a DepartureTimes {
+        &rows
+            .iter()
+            .find(|(known, _)| known == route_type)
+            .unwrap_or_else(|| panic!("no row for {route_type:?}"))
+            .1
+    }
+
+    fn texts(times: &DepartureTimes) -> Vec<&str> {
+        times
+            .scheduled_times
+            .iter()
+            .map(|time| time.text.as_str())
+            .collect()
+    }
+
+    fn schedule_only(times: &DepartureTimes) -> Vec<bool> {
+        times
+            .scheduled_times
+            .iter()
+            .map(|time| time.schedule_only)
+            .collect()
+    }
+
+    fn to_depot(times: &DepartureTimes) -> Vec<bool> {
+        times
+            .scheduled_times
+            .iter()
+            .map(|time| time.to_depot)
+            .collect()
+    }
+
+    // --- Viru, Wednesday 07:55, with the live feed ----------------------
+
+    #[test]
+    fn rows_are_ordered_by_how_soon_they_leave() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        // Live countdowns 180 s, 360 s, 900 s, then timetable-only rows by
+        // their next minute: 10:00 and 12:00.
+        assert_eq!(
+            order(&rows),
+            [tram("T1"), bus("5"), bus("73"), bus("9"), trol("3")]
+        );
+    }
+
+    #[test]
+    fn a_late_departure_stays_while_the_feed_lists_it() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        let tram = row(&rows, &tram("T1"));
+
+        // 07:50 has passed, but the feed still counts down to it. The expired
+        // 08:05 trip (valid to day 20005) is not shown.
+        assert_eq!(texts(tram), ["07:50", "08:20"]);
+        assert_eq!(schedule_only(tram), [false, false]);
+        assert_eq!(tram.until, Some(180));
+        assert_eq!(tram.next_scheduled, Some(470));
+        assert_eq!(tram.destination_name, "Kadriorg");
+    }
+
+    #[test]
+    fn variants_merge_into_one_row_with_live_extras() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        assert_eq!(
+            rows.iter().filter(|(known, _)| known == &bus("5")).count(),
+            1
+        );
+
+        let bus = row(&rows, &bus("5"));
+        // 08:00 and 15:00 from the main variant, 08:15 from the short one,
+        // 08:45 is an extra run only the feed knows. Cut to five, so 21:40
+        // (depot) and 23:50 fall off.
+        assert_eq!(texts(bus), ["08:00", "08:15", "08:30", "08:45", "15:00"]);
+        assert_eq!(schedule_only(bus), [false, true, true, false, true]);
+        assert_eq!(bus.until, Some(360));
+        assert_eq!(bus.destination_name, "Kadriorg");
+    }
+
+    #[test]
+    fn a_route_only_the_feed_knows_gets_its_own_row() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        let bus = row(&rows, &bus("73"));
+
+        assert_eq!(texts(bus), ["08:10", "08:40"]);
+        assert_eq!(schedule_only(bus), [false, false]);
+        // Recognised as a depot run by its destination name alone.
+        assert_eq!(to_depot(bus), [true, false]);
+        assert_eq!(bus.destination_name, "Pärnu mnt depoo");
+        assert_eq!(bus.until, Some(900));
+        assert_eq!(bus.extra_data.as_deref(), Some("Z"));
+    }
+
+    #[test]
+    fn timetable_only_rows_have_no_countdown() {
+        let rows = rows_at(
+            "10001-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+
+        let trol = row(&rows, &trol("3"));
+        // Workdays 12:00, Monday–Thursday 12:10, every day 13:20.
+        assert_eq!(texts(trol), ["12:00", "12:10", "13:20"]);
+        assert_eq!(schedule_only(trol), [true, true, true]);
+        assert_eq!(trol.until, None);
+        assert_eq!(trol.next_scheduled, Some(720));
+        assert_eq!(trol.destination_name, "Hobujaama");
+
+        // Both passes of the loop route through Viru.
+        let ring = row(&rows, &bus("9"));
+        assert_eq!(texts(ring), ["10:00", "10:15", "11:00", "11:15"]);
+    }
+
+    // --- without the live feed ------------------------------------------
+
+    #[test]
+    fn destination_follows_the_next_departure() {
+        let rows = rows_at("10002-1", &Departures::new(), clock(WEDNESDAY, 3, 7, 55));
+        assert_eq!(order(&rows), [bus("5")]);
+
+        let times = row(&rows, &bus("5"));
+        assert_eq!(texts(times), ["08:02", "08:17", "08:32", "15:02", "23:52"]);
+        assert_eq!(times.destination_name, "Kadriorg");
+
+        let rows = rows_at("10002-1", &Departures::new(), clock(WEDNESDAY, 3, 8, 5));
+        assert_eq!(row(&rows, &bus("5")).destination_name, "Linnahall");
+    }
+
+    #[test]
+    fn a_missed_departure_is_dropped_without_the_feed() {
+        let rows = rows_at("10001-1", &Departures::new(), clock(WEDNESDAY, 3, 8, 1));
+        assert_eq!(texts(row(&rows, &bus("5")))[0], "08:15");
+        assert_eq!(texts(row(&rows, &tram("T1"))), ["08:20"]);
+    }
+
+    #[test]
+    fn depot_runs_are_marked_from_the_timetable() {
+        let rows = rows_at("10001-1", &Departures::new(), clock(SATURDAY, 6, 8, 0));
+        let bus = row(&rows, &bus("5"));
+        assert_eq!(texts(bus), ["09:00", "21:40", "23:50"]);
+        assert_eq!(to_depot(bus), [false, true, false]);
+    }
+
+    #[test]
+    fn weekend_timetable_and_tie_break_by_route_number() {
+        let rows = rows_at("10001-1", &Departures::new(), clock(SATURDAY, 6, 8, 0));
+        // Bus 9 and tram T1 both leave at 10:00; ties sort by route number.
+        assert_eq!(order(&rows), [bus("5"), bus("9"), tram("T1"), trol("3")]);
+        assert_eq!(texts(row(&rows, &tram("T1"))), ["10:00"]);
+        assert_eq!(texts(row(&rows, &trol("3"))), ["11:40", "13:20"]);
+    }
+
+    #[test]
+    fn holiday_runs_another_weekdays_timetable_or_nothing() {
+        // Thursday 24 December: group 1 only.
+        let rows = rows_at(
+            "10001-1",
+            &Departures::new(),
+            clock(HOLIDAY_GROUP_1, 4, 8, 0),
+        );
+        assert_eq!(texts(row(&rows, &bus("5"))), ["09:00", "21:40", "23:50"]);
+        assert_eq!(
+            texts(row(&rows, &tram("T1"))),
+            ["10:10"],
+            "Sunday timetable"
+        );
+        assert!(!order(&rows).contains(&trol("3")), "does not run");
+
+        // Friday 25 December: the tram's `*` reference keeps Friday.
+        let rows = rows_at(
+            "10001-1",
+            &Departures::new(),
+            clock(HOLIDAY_GROUPS_1_AND_2, 5, 8, 0),
+        );
+        assert_eq!(texts(row(&rows, &tram("T1"))), ["08:20"]);
+        assert_eq!(texts(row(&rows, &bus("5"))), ["09:00", "21:40", "23:50"]);
+        assert!(!order(&rows).contains(&trol("3")));
+    }
+
+    #[test]
+    fn times_past_midnight_show_as_the_next_day() {
+        let rows = rows_at("10011-1", &Departures::new(), clock(WEDNESDAY, 3, 23, 55));
+        let bus = row(&rows, &bus("5"));
+        assert_eq!(texts(bus), ["00:04"]);
+        assert_eq!(bus.next_scheduled, Some(1444));
+    }
+
+    #[test]
+    fn routes_with_nothing_left_today_have_no_row() {
+        let rows = rows_at("10004-1", &Departures::new(), clock(WEDNESDAY, 3, 23, 0));
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn a_stop_without_routes_or_live_data_has_no_rows() {
+        let rows = rows_at(
+            "10003-1",
+            &test_fixtures::live_departures(),
+            clock(WEDNESDAY, 3, 7, 55),
+        );
+        assert!(rows.is_empty());
     }
 }

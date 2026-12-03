@@ -62,123 +62,228 @@ pub async fn get_departures(
         responses.push(fetch.await?);
     }
 
-    let departures = unblock(move || -> Result<(Departures, u32), String> {
-        let mut departures: Departures = HashMap::new();
-
-        let mut next_update: u32 = u32::MAX;
-
-        for (chunk, data) in &responses {
-            let data = data.trim_start_matches('\u{feff}');
-
-            if data.is_empty() || data.starts_with("ERROR") {
-                return Err("API ERROR".to_string());
-            }
-
-            let mut lines = data.lines();
-
-            let header: Vec<&str> = lines
-                .next()
-                .unwrap()
-                .trim_start_matches('\u{feff}')
-                .split(',')
-                .collect();
-
-            let type_index = header.iter().position(|x| *x == "Transport").unwrap();
-            let route_index = header.iter().position(|x| *x == "RouteNum").unwrap();
-            let expected_time_index = header
-                .iter()
-                .position(|x| *x == "ExpectedTimeInSeconds")
-                .unwrap();
-            let scheduled_time_index = header
-                .iter()
-                .position(|x| *x == "ScheduleTimeInSeconds")
-                .unwrap();
-            let dirsection_index = 4;
-            let until_index = 5;
-            let extra_data_index = 6;
-
-            let mut current_stop_siri_id = Option::<String>::None;
-            for line in lines {
-                if line.starts_with("#") {
-                    continue;
-                }
-                let parts = parse_csv_line(line, ',');
-
-                let row_type = parts.get(type_index);
-                if row_type.is_none() {
-                    continue;
-                }
-                let row_type = row_type.unwrap();
-
-                if row_type == "stop" && parts.len() >= 2 {
-                    current_stop_siri_id =
-                        chunk.iter().find(|e| *e == parts.get(1).unwrap()).cloned();
-                    continue;
-                } else if current_stop_siri_id.is_none() {
-                    continue;
-                }
-
-                let route = parts.get(route_index).unwrap().to_string();
-                let departure_type = RouteType::from((row_type.clone(), route));
-                let expected_time = parts
-                    .get(expected_time_index)
-                    .unwrap()
-                    .parse::<u32>()
-                    .unwrap();
-                let scheduled_time = parts
-                    .get(scheduled_time_index)
-                    .unwrap()
-                    .parse::<u32>()
-                    .unwrap();
-                // scheduled time is in seconds by default, convert to minutes to match routes
-                let scheduled_time = (scheduled_time / 60) as u16;
-
-                let direction = parts.get(dirsection_index).unwrap().to_string();
-                let until = parts.get(until_index).unwrap().parse::<u32>().unwrap();
-                let extra_data = parts
-                    .get(extra_data_index)
-                    .map(String::as_str)
-                    .unwrap_or("")
-                    .to_string();
-
-                if next_update > until {
-                    next_update = until;
-                }
-
-                // Allocate the key only on first insert, rather than cloning
-                // the siri id for every departure row.
-                let siri_id = current_stop_siri_id.as_deref().unwrap();
-                if !departures.contains_key(siri_id) {
-                    departures.insert(siri_id.to_string(), HashMap::new());
-                }
-
-                departures
-                    .get_mut(siri_id)
-                    .unwrap()
-                    .entry(departure_type)
-                    .or_default()
-                    .push(Departure {
-                        expected_time,
-                        scheduled_time,
-                        destination_name: direction,
-                        until,
-                        extra_data: Some(extra_data),
-                    });
-            }
-        }
-
-        if next_update > 300 {
-            next_update = 60;
-        } else if next_update > 60 {
-            next_update = 30;
-        } else {
-            next_update = 15;
-        }
-
-        Ok((departures, next_update))
-    })
-    .await
-    .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    let departures = unblock(move || parse_departures(&responses))
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
     Ok(departures)
+}
+
+/// Parses the SIRI departures responses, one `(requested siri ids, body)` pair
+/// per chunk, into departures by stop and route, plus the number of seconds to
+/// wait before the next refresh.
+pub(crate) fn parse_departures(
+    responses: &[(Vec<String>, String)],
+) -> Result<(Departures, u32), String> {
+    let mut departures: Departures = HashMap::new();
+
+    let mut next_update: u32 = u32::MAX;
+
+    for (chunk, data) in responses {
+        let data = data.trim_start_matches('\u{feff}');
+
+        if data.is_empty() || data.starts_with("ERROR") {
+            return Err("API ERROR".to_string());
+        }
+
+        let mut lines = data.lines();
+
+        let header: Vec<&str> = lines
+            .next()
+            .unwrap()
+            .trim_start_matches('\u{feff}')
+            .split(',')
+            .collect();
+
+        let type_index = header.iter().position(|x| *x == "Transport").unwrap();
+        let route_index = header.iter().position(|x| *x == "RouteNum").unwrap();
+        let expected_time_index = header
+            .iter()
+            .position(|x| *x == "ExpectedTimeInSeconds")
+            .unwrap();
+        let scheduled_time_index = header
+            .iter()
+            .position(|x| *x == "ScheduleTimeInSeconds")
+            .unwrap();
+        let dirsection_index = 4;
+        let until_index = 5;
+        let extra_data_index = 6;
+
+        let mut current_stop_siri_id = Option::<String>::None;
+        for line in lines {
+            if line.starts_with("#") {
+                continue;
+            }
+            let parts = parse_csv_line(line, ',');
+
+            let row_type = parts.get(type_index);
+            if row_type.is_none() {
+                continue;
+            }
+            let row_type = row_type.unwrap();
+
+            if row_type == "stop" && parts.len() >= 2 {
+                current_stop_siri_id = chunk.iter().find(|e| *e == parts.get(1).unwrap()).cloned();
+                continue;
+            } else if current_stop_siri_id.is_none() {
+                continue;
+            }
+
+            let route = parts.get(route_index).unwrap().to_string();
+            let departure_type = RouteType::from((row_type.clone(), route));
+            let expected_time = parts
+                .get(expected_time_index)
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            let scheduled_time = parts
+                .get(scheduled_time_index)
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            // scheduled time is in seconds by default, convert to minutes to match routes
+            let scheduled_time = (scheduled_time / 60) as u16;
+
+            let direction = parts.get(dirsection_index).unwrap().to_string();
+            let until = parts.get(until_index).unwrap().parse::<u32>().unwrap();
+            let extra_data = parts
+                .get(extra_data_index)
+                .map(String::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            if next_update > until {
+                next_update = until;
+            }
+
+            // Allocate the key only on first insert, rather than cloning
+            // the siri id for every departure row.
+            let siri_id = current_stop_siri_id.as_deref().unwrap();
+            if !departures.contains_key(siri_id) {
+                departures.insert(siri_id.to_string(), HashMap::new());
+            }
+
+            departures
+                .get_mut(siri_id)
+                .unwrap()
+                .entry(departure_type)
+                .or_default()
+                .push(Departure {
+                    expected_time,
+                    scheduled_time,
+                    destination_name: direction,
+                    until,
+                    extra_data: Some(extra_data),
+                });
+        }
+    }
+
+    if next_update > 300 {
+        next_update = 60;
+    } else if next_update > 60 {
+        next_update = 30;
+    } else {
+        next_update = 15;
+    }
+
+    Ok((departures, next_update))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures;
+
+    fn chunk(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    const HEADER: &str =
+        "Transport,RouteNum,ExpectedTimeInSeconds,ScheduleTimeInSeconds,28500,version20201024";
+
+    #[test]
+    fn live_departures_parse_per_stop_and_route() {
+        let departures = test_fixtures::live_departures();
+
+        // Kaubamaja (1003) was requested but has no block; 9999 was not
+        // requested, so its block is ignored.
+        assert_eq!(departures.keys().collect::<Vec<_>>(), ["1001"]);
+
+        let viru = &departures["1001"];
+        assert_eq!(viru.len(), 3);
+
+        let tram = &viru[&RouteType::Tram("T1".into())];
+        assert_eq!(tram.len(), 2);
+        assert_eq!(
+            tram[0],
+            Departure {
+                expected_time: 28680,
+                scheduled_time: 470,
+                destination_name: "Kadriorg".into(),
+                until: 180,
+                extra_data: Some(String::new()),
+            }
+        );
+        assert_eq!(tram[1].scheduled_time, 500);
+
+        let bus_73 = &viru[&RouteType::Bus("73".into())];
+        assert_eq!(bus_73[0].destination_name, "Pärnu mnt depoo");
+        assert_eq!(bus_73[0].extra_data.as_deref(), Some("Z"));
+    }
+
+    #[test]
+    fn next_refresh_depends_on_the_soonest_departure() {
+        let refresh = |until: u32| {
+            let body = format!("{HEADER}\nstop,1\nbus,5,0,0,X,{until},\n");
+            parse_departures(&[(chunk(&["1"]), body)]).unwrap().1
+        };
+        assert_eq!(refresh(301), 60);
+        assert_eq!(refresh(300), 30);
+        assert_eq!(refresh(61), 30);
+        assert_eq!(refresh(60), 15);
+        assert_eq!(refresh(0), 15);
+
+        // No departures at all.
+        let empty = parse_departures(&[(chunk(&["1"]), format!("{HEADER}\n"))]).unwrap();
+        assert!(empty.0.is_empty());
+        assert_eq!(empty.1, 60);
+
+        assert_eq!(
+            parse_departures(&[(
+                chunk(&["1001", "1003"]),
+                test_fixtures::DEPARTURES_TXT.into()
+            )])
+            .unwrap()
+            .1,
+            30
+        );
+    }
+
+    #[test]
+    fn scheduled_time_after_midnight_keeps_counting() {
+        // The feed does not wrap at midnight, matching the timetable minutes.
+        let body = format!("{HEADER}\nstop,1\nbus,5,86500,86466,X,40,\n");
+        let (departures, _) = parse_departures(&[(chunk(&["1"]), body)]).unwrap();
+        assert_eq!(
+            departures["1"][&RouteType::Bus("5".into())][0].scheduled_time,
+            1441
+        );
+    }
+
+    #[test]
+    fn chunks_are_merged() {
+        let first = format!("{HEADER}\nstop,1\nbus,5,0,0,X,100,\n");
+        let second = format!("\u{feff}{HEADER}\nstop,2\ntram,T1,0,0,Y,200,\n");
+        let (departures, _) =
+            parse_departures(&[(chunk(&["1"]), first), (chunk(&["2"]), second)]).unwrap();
+        assert!(departures["1"].contains_key(&RouteType::Bus("5".into())));
+        assert!(departures["2"].contains_key(&RouteType::Tram("T1".into())));
+    }
+
+    #[test]
+    fn error_responses_fail() {
+        assert!(parse_departures(&[(chunk(&["1"]), "ERROR: bad stop".into())]).is_err());
+        assert!(parse_departures(&[(chunk(&["1"]), String::new())]).is_err());
+        assert!(parse_departures(&[(chunk(&["1"]), "\u{feff}".into())]).is_err());
+    }
 }

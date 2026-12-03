@@ -10,6 +10,22 @@ pub(crate) fn format_time(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }
 
+/// The countdown column's two lines, a large value and a small unit, for a
+/// departure `seconds` away. Within 30 seconds it reads "now" over the
+/// remaining seconds.
+pub(crate) fn countdown_text(seconds: u32) -> (String, String) {
+    // Integer math; `seconds` is whole seconds.
+    if seconds <= 30 {
+        ("now".to_string(), seconds.to_string())
+    } else if seconds < 60 {
+        (seconds.to_string(), "seconds".to_string())
+    } else if seconds < 60 * 60 {
+        ((seconds / 60).to_string(), "minutes".to_string())
+    } else {
+        ((seconds / 3600).to_string(), "hours".to_string())
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct ScheduledTime {
     pub(crate) text: String,
@@ -188,35 +204,20 @@ impl Component for DepartureComponent {
                             .center()
                             .children({
                                 match countdown {
-                                    // Integer math; `departure_time` is seconds.
                                     Some(departure_time) => {
-                                        let (value, unit) = if departure_time <= 30 {
-                                            (None, "now")
-                                        } else if departure_time < 60 {
-                                            (Some(departure_time), "seconds")
-                                        } else if departure_time < 60 * 60 {
-                                            (Some(departure_time / 60), "minutes")
-                                        } else {
-                                            (Some(departure_time / 3600), "hours")
-                                        };
+                                        let (value, unit) = countdown_text(departure_time);
 
                                         vec![
                                             label()
                                                 .color(text_primary)
                                                 .font_size(25.0)
                                                 .font_weight(FontWeight::BOLD)
-                                                .text(match value {
-                                                    Some(value) => value.to_string(),
-                                                    None => "now".to_string(),
-                                                })
+                                                .text(value)
                                                 .into_element(),
                                             label()
                                                 .color(text_primary)
                                                 .font_size(14.0)
-                                                .text(match value {
-                                                    Some(_) => unit.to_string(),
-                                                    None => departure_time.to_string(),
-                                                })
+                                                .text(unit)
                                                 .into_element(),
                                         ]
                                     }
@@ -242,5 +243,34 @@ impl Component for DepartureComponent {
                     }),
             )
             .child(rect().width(Size::Fill))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{countdown_text, format_time};
+
+    #[test]
+    fn times_format_as_clock_time_and_wrap_after_midnight() {
+        assert_eq!(format_time(0), "00:00");
+        assert_eq!(format_time(754), "12:34");
+        assert_eq!(format_time(1439), "23:59");
+        assert_eq!(format_time(1444), "00:04");
+    }
+
+    #[test]
+    fn countdown_picks_a_unit() {
+        let text = |seconds| {
+            let (value, unit) = countdown_text(seconds);
+            format!("{value} {unit}")
+        };
+        assert_eq!(text(0), "now 0");
+        assert_eq!(text(30), "now 30");
+        assert_eq!(text(31), "31 seconds");
+        assert_eq!(text(59), "59 seconds");
+        assert_eq!(text(60), "1 minutes");
+        assert_eq!(text(3599), "59 minutes");
+        assert_eq!(text(3600), "1 hours");
+        assert_eq!(text(7300), "2 hours");
     }
 }

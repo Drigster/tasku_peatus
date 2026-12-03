@@ -8,6 +8,8 @@ mod launch_config;
 mod layouts;
 mod location;
 mod pages;
+#[cfg(test)]
+mod test_fixtures;
 mod utils;
 
 #[cfg(target_os = "android")]

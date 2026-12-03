@@ -14,6 +14,20 @@ pub static APP_DIR_NAME: &str = "tasku_peatus";
 /// often as once per second, so near-identical fixes are dropped.
 const LOCATION_UPDATE_MIN_METERS: f64 = 10.0;
 
+/// Whether a new `(lat, lon)` fix is far enough from the last published one to
+/// publish. The first fix always is.
+fn has_moved(previous: Option<(f64, f64)>, location: (f64, f64)) -> bool {
+    match previous {
+        None => true,
+        Some(previous) => {
+            Haversine.distance(
+                Point::new(previous.1, previous.0),
+                Point::new(location.1, location.0),
+            ) >= LOCATION_UPDATE_MIN_METERS
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn build_launch_config() -> freya::prelude::LaunchConfig {
     let mut radio_station = RadioStation::create_global(Data::default());
@@ -27,20 +41,9 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
             while let Some(channel_data) = state_rx.next().await {
                 match channel_data {
                     ChannelSend::LocationUpdate(location) => {
-                        let has_moved = {
-                            let data = radio_station.read();
-                            match data.location {
-                                None => true,
-                                Some(previous) => {
-                                    Haversine.distance(
-                                        Point::new(previous.1, previous.0),
-                                        Point::new(location.1, location.0),
-                                    ) >= LOCATION_UPDATE_MIN_METERS
-                                }
-                            }
-                        };
+                        let moved = has_moved(radio_station.read().location, location);
 
-                        if has_moved {
+                        if moved {
                             radio_station
                                 .write_channel(DataChannel::LocationUpdate)
                                 .location = Some(location);
@@ -113,4 +116,19 @@ impl RadioChannel<Data> for DataChannel {}
 pub enum ChannelSend {
     LocationUpdate((f64, f64)),
     LocationEnabledUpdate(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_moved;
+
+    #[test]
+    fn small_moves_are_not_published() {
+        let here = (59.437, 24.7536);
+        assert!(has_moved(None, here), "the first fix always is");
+        assert!(!has_moved(Some(here), here));
+        // 0.00005° of latitude is about 5.6 m, 0.0001° about 11 m.
+        assert!(!has_moved(Some(here), (here.0 + 0.00005, here.1)));
+        assert!(has_moved(Some(here), (here.0 + 0.0001, here.1)));
+    }
 }

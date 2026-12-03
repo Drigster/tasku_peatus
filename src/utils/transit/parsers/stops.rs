@@ -243,3 +243,76 @@ fn meters_to_degrees_lon(meters: f64, latitude_deg: f64) -> f64 {
     let lat_rad = latitude_deg.to_radians();
     meters / (111_320.0 * lat_rad.cos())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::{self, CENTER};
+
+    #[test]
+    fn stops_parse_with_coordinates_and_carried_over_names() {
+        let stops = test_fixtures::stops();
+
+        let viru = &stops["10001-1"];
+        assert_eq!(viru.siri_id, "1001");
+        assert_eq!(viru.name, "Viru");
+        assert_eq!((viru.lat, viru.lon), (59.437, 24.7536));
+        assert!(viru.routes.is_empty(), "routes are attached separately");
+
+        // The opposite platform leaves its name empty and inherits it.
+        let opposite = &stops["10001-2"];
+        assert_eq!(opposite.name, "Viru");
+        assert_eq!(opposite.siri_id, "1002");
+
+        assert_eq!(stops["10003-1"].name, "Tühi peatus");
+        assert_eq!(stops["10012-1"].name, "Pärnu mnt depoo");
+    }
+
+    #[test]
+    fn rows_with_bad_coordinates_and_comments_are_skipped() {
+        let stops = test_fixtures::stops();
+        assert!(!stops.contains_key("10005-1"));
+        assert!(!stops.keys().any(|id| id.starts_with('#')));
+        // Area rows (an `a` prefix and no siri id) parse like stops; they are
+        // never served by a route, so the radius filter drops them.
+        assert_eq!(stops["aK1"].siri_id, "");
+    }
+
+    #[test]
+    fn stops_in_radius_are_served_ones_nearest_first() {
+        let data = test_fixtures::transit_data();
+        let found = get_stops_in_radius(&data.stops, CENTER.0, CENTER.1, 150.0);
+
+        let ids: Vec<&str> = found.iter().map(|stop| stop.stop_id.as_str()).collect();
+        // 10003-1 (28 m) and area aK1 (111 m) are close but have no routes;
+        // 10004-1 is 300 m away.
+        assert_eq!(ids, ["10001-1", "10001-2", "10002-1"]);
+
+        let distances: Vec<u64> = found.iter().map(|stop| stop.distance).collect();
+        assert_eq!(distances[0], 0);
+        assert!((43..=46).contains(&distances[1]), "{distances:?}");
+        assert!((110..=113).contains(&distances[2]), "{distances:?}");
+        assert_eq!(found[2].siri_id, "1003");
+    }
+
+    #[test]
+    fn a_wider_radius_reaches_further_stops() {
+        let data = test_fixtures::transit_data();
+        let found = get_stops_in_radius(&data.stops, CENTER.0, CENTER.1, 350.0);
+        assert_eq!(found.last().unwrap().stop_id, "10004-1");
+    }
+
+    #[test]
+    fn nothing_in_radius_far_from_every_stop() {
+        let data = test_fixtures::transit_data();
+        assert!(get_stops_in_radius(&data.stops, 58.0, 26.0, 150.0).is_empty());
+    }
+
+    #[test]
+    fn stops_survive_the_cache_round_trip() {
+        let stops = test_fixtures::transit_data().stops;
+        let bytes = to_vec(&stops).unwrap();
+        let decoded: HashMap<String, Stop> = from_slice(&bytes).unwrap();
+        assert_eq!(decoded, stops);
+    }
+}

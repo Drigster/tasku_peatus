@@ -2,9 +2,12 @@ use freya::{prelude::*, radio::Radio};
 
 use crate::{
     launch_config::{Data, DataChannel},
-    utils::transit::parsers::{
-        routes::{DEPOT_DESTINATION_KEY, get_routes},
-        stops::{get_stops, get_stops_in_radius},
+    utils::transit::{
+        attach_routes, collect_depot_destinations,
+        parsers::{
+            routes::get_routes,
+            stops::{get_stops, get_stops_in_radius},
+        },
     },
 };
 
@@ -26,20 +29,8 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
             let mut new_stops = new_stops.unwrap();
             let routes = routes.unwrap();
 
-            for (stop_id, route) in routes {
-                if let Some(stop) = new_stops.get_mut(&stop_id) {
-                    stop.routes = route;
-                }
-            }
-
-            // Collected once here rather than rescanned per render: the set is
-            // a property of the network, not of any one stop.
-            *depot_destinations.write() = new_stops
-                .values()
-                .flat_map(|stop| &stop.routes)
-                .filter(|route| route.destination_key == DEPOT_DESTINATION_KEY)
-                .map(|route| route.destination_name.clone())
-                .collect();
+            attach_routes(&mut new_stops, routes);
+            *depot_destinations.write() = collect_depot_destinations(&new_stops);
 
             *stops.write() = new_stops;
         });

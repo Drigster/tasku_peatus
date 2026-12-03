@@ -1,0 +1,3 @@
+﻿RouteNum;Authority;City;Transport;Operator;ValidityPeriods;SpecialDates;RouteTag;RouteType;Commercial;RouteName;Weekdays;Streets;RouteStops;RouteStopsPlatforms;Pikas2026.9.12
+5;Tallinna TA;tallinna-linn;bus;Tallinna Linnatranspordi AS;20240,,,,,,;;;a-b1;A;Männiku - Viru;1234567z;;06101-1,06104-1,06106-1,05903-1,05901-1,06410-1,06406-1,06402-1,06801-1,07404-1,07401-1,07301-1,11302-2,12601-1,12004-1,21207-1;
++1414,+0,+0,,20240,,0,,12345,1,6,1,7,,0,,2,1,4,,1,,0,1,6,,1,,1,,1,,2,1,4,,1,1,6,,1,1,4,,2,,2,,1,,2,,1,,
