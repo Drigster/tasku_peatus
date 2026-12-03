@@ -14,6 +14,10 @@ use crate::{
 /// called out rather than blending into the times list.
 const DEPOT_TIME_COLOR: Color = Color::from_rgb(0x9c, 0x16, 0x30);
 
+/// Paint layer of a departure card relative to its row, above everything in
+/// the trip drawer under it.
+const CARD_LAYER: i16 = 32;
+
 pub(crate) fn format_time(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }
@@ -152,7 +156,10 @@ impl Component for DepartureComponent {
                     .height(Size::px(70.0))
                     .corner_radius(6.0)
                     // In front of the trip drawer, which starts behind it.
-                    .layer(Layer::Relative(1))
+                    // Freya adds a layer per nesting level, and the drawer's
+                    // lines sit about ten levels deeper than the card, so a
+                    // small offset would still paint them on top.
+                    .layer(Layer::Relative(CARD_LAYER))
                     .shadow(
                         Shadow::new()
                             .x(3.0)
