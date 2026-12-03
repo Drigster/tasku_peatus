@@ -111,8 +111,10 @@ impl Component for DepartureComponent {
 
         // Tapping the row opens the trip of its next departure under it.
         let mut expanded = use_state(|| false);
+        // Starts closed. `Finish` would jump it open, mounting every row's
+        // drawer at startup, loading its trip, and animating it shut.
         let mut animation = use_animation(|conf| {
-            conf.on_creation(OnCreation::Finish);
+            conf.on_creation(OnCreation::Nothing);
             AnimNum::new(0., 100.).ease(Ease::InOut).time(200)
         });
         use_side_effect(move || {
