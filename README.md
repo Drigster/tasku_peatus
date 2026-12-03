@@ -56,3 +56,5 @@ Logging goes through the `log` crate: `env_logger` on desktop and Sailfish (set
 | `src/components/`, `src/pages/`, `src/layouts/` | UI |
 | `android/` | Gradle project, Kotlin helpers, build and deploy scripts |
 | `sailfish/` | Cross-compilation sysroot, build and deploy scripts |
+| `testdata/` | Small transit network in the real feed formats, used by the unit tests |
+| `docs/planned-features.md` | Decisions, open questions and expected results for planned features |
