@@ -3,6 +3,37 @@
 Upcoming public transport departures from the stops around you in Tallinn, built with
 [Freya](https://freyaui.dev). Runs on desktop Linux, Android and Sailfish OS.
 
+| Nearby | Favourites | Search |
+|---|---|---|
+| ![Nearby stops and their next departures](docs/screenshots/nearby.png) | ![Favourite stops](docs/screenshots/favourites.png) | ![Searching for a stop](docs/screenshots/search.png) |
+
+*Desktop build at the fixed test position in central Tallinn (see Platforms below).*
+
+## Using the app
+
+The app opens on **Nearby**. It lists the stops within about 150 m of where you are, nearest
+first. Each stop shows its routes, with the next departure times and a countdown in minutes.
+
+- **Route badges** show the line number. Trams are orange and buses are green. Trams and
+  buses have their own icons.
+- **Countdown** comes from the live feed, so it is the most accurate time. The times on the
+  right of the countdown are the scheduled ones.
+- **Underlined times** come only from the timetable. The live feed has not confirmed them,
+  so they may move or not run.
+- **Lines that only go to the depot** appear one hour before they leave, not all day.
+- **No stops nearby?** Tap **Find closest**. The app searches a wider area, up to 5 km,
+  and shows the nearest stops it finds. It also tells you how far away they are.
+- **Star** a stop to keep it in **Favourites**. Favourites are kept on your device.
+- **Search** finds stops and routes by name or number.
+- **Pairs of stops:** when a stop has a stop across the road that serves the opposite
+  direction, the app shows it too, so you can catch a bus going the other way.
+- **Timetable data** is downloaded once and kept on your device. The app checks for a
+  newer copy when it starts. If there is no internet, it uses the copy it already has.
+  When a new version of the app needs the data rebuilt, it asks you first, and you can
+  choose to download it now or later.
+- **Logs** (the icon in the top bar) show what the app has been doing, which helps when
+  reporting a problem.
+
 ## How it works
 
 1. **Timetables.** `stops.txt` and `routes.txt` from
