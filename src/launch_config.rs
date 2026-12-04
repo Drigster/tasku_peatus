@@ -48,7 +48,9 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
 
     let favourites = crate::utils::favourites::load();
     log::info!("Favourites: {}", favourites.len());
-    radio_station.write_channel(DataChannel::NoUpdate).favourites = favourites;
+    radio_station
+        .write_channel(DataChannel::NoUpdate)
+        .favourites = favourites;
 
     LaunchConfig::new()
         .with_task(move |_| async move {

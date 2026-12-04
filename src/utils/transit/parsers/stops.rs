@@ -45,10 +45,17 @@ pub async fn refresh_stops(db_path: PathBuf) -> Result<cache::Refreshed, LoadErr
 pub(crate) fn import_stops(conn: &mut Connection, body: String) -> Result<(), LoadError> {
     let stops = parse_stops(body);
     db::replace_feed(conn, Feed::Stops, |tx| {
-        let mut insert =
-            tx.prepare("INSERT INTO stops (id, siri_id, name, lat, lon) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        let mut insert = tx.prepare(
+            "INSERT INTO stops (id, siri_id, name, lat, lon) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
         for stop in stops.values() {
-            insert.execute(params![stop.stop_id, stop.siri_id, stop.name, stop.lat, stop.lon])?;
+            insert.execute(params![
+                stop.stop_id,
+                stop.siri_id,
+                stop.name,
+                stop.lat,
+                stop.lon
+            ])?;
         }
         Ok(())
     })?;

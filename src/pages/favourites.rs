@@ -13,7 +13,9 @@ pub struct Favourites;
 impl Component for Favourites {
     fn render(&self) -> impl IntoElement {
         let radio = use_radio(DataChannel::FavouritesUpdate);
-        let ready = radio.slice(DataChannel::StopsUpdate, |s| &s.transit_data.timetable_ready);
+        let ready = radio.slice(DataChannel::StopsUpdate, |s| {
+            &s.transit_data.timetable_ready
+        });
         let timetable_error = radio.slice(DataChannel::StateUpdate, |s| &s.timetable_error);
 
         let data = radio.read();
@@ -36,9 +38,11 @@ impl Component for Favourites {
                 .width(Size::Fill)
                 .height(Size::Fill)
                 .child(
-                    rect()
-                        .padding((4.0, 0.0, 0.0, 0.0))
-                        .children(stops.iter().map(|stop| StopComponent::new(stop.clone()).into_element())),
+                    rect().padding((4.0, 0.0, 0.0, 0.0)).children(
+                        stops
+                            .iter()
+                            .map(|stop| StopComponent::new(stop.clone()).into_element()),
+                    ),
                 )
                 .into_element()
         };

@@ -134,7 +134,10 @@ pub fn refresh(
     let opened = Instant::now();
     let mut conn = open_db(db_path)?;
     let cached_at = db::cached_at(&conn, feed)?;
-    log::debug!("{name}: opened the database in {} ms", opened.elapsed().as_millis());
+    log::debug!(
+        "{name}: opened the database in {} ms",
+        opened.elapsed().as_millis()
+    );
     log::debug!("{name}: server {server:?}, cache written {cached_at:?}");
 
     if plan(server, cached_at) == Plan::UseCache {
@@ -331,15 +334,21 @@ mod tests {
         let path = temp_db("failed_import");
         cached(&path);
 
-        refresh(Feed::Stops, &url, "ID;", &path, |_, _| Err("bad feed".into())).unwrap();
+        refresh(Feed::Stops, &url, "ID;", &path, |_, _| {
+            Err("bad feed".into())
+        })
+        .unwrap();
         assert_eq!(stop_count(&path), 1);
     }
 
     #[test]
     fn a_file_that_is_not_a_database_is_replaced() {
         let path = temp_db("garbage");
-        fs::write(&path, "this is not a database, just some text that is long enough")
-            .unwrap();
+        fs::write(
+            &path,
+            "this is not a database, just some text that is long enough",
+        )
+        .unwrap();
         let conn = open_db(&path).unwrap();
         assert_eq!(db::cached_at(&conn, Feed::Stops).unwrap(), None);
     }

@@ -297,7 +297,11 @@ impl Component for FavouriteStar {
                 let updated = crate::utils::favourites::toggled(&favourites.peek(), &stop_id);
                 log::info!(
                     "{} favourite {name} ({stop_id})",
-                    if updated.contains(&stop_id) { "Added" } else { "Removed" }
+                    if updated.contains(&stop_id) {
+                        "Added"
+                    } else {
+                        "Removed"
+                    }
                 );
                 favourites.set(updated.clone());
                 blocking::unblock(move || {

@@ -210,7 +210,13 @@ pub const DEPOT_DESTINATION_KEY: &str = "dp";
 /// See [`cache::refresh`].
 pub async fn refresh_routes(db_path: PathBuf) -> Result<cache::Refreshed, LoadError> {
     blocking::unblock(move || {
-        cache::refresh(Feed::Routes, ROUTES_URL, "RouteNum;", &db_path, import_routes)
+        cache::refresh(
+            Feed::Routes,
+            ROUTES_URL,
+            "RouteNum;",
+            &db_path,
+            import_routes,
+        )
     })
     .await
 }

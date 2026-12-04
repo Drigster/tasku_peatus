@@ -1,10 +1,10 @@
+pub mod favourites;
 #[cfg(feature = "geoclue")]
 pub mod geoclue;
 #[cfg(target_os = "android")]
 pub mod jni_utils;
-pub mod favourites;
 pub mod log_file;
-pub mod search;
 pub mod preferences;
+pub mod search;
 pub mod text_utils;
 pub mod transit;
