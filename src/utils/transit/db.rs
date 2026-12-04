@@ -458,10 +458,13 @@ pub struct SearchStop {
     pub routes: Vec<RouteType>,
 }
 
-/// Every stop that a route serves, by name and id, for search. Blocking.
+/// Every stop that a route serves, by name and id, for search. A route that
+/// only runs to the depot at a stop, like T2 at Viru 12102-1, isn't listed
+/// among the stop's routes. The stop itself is still found. Blocking.
 pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
     let mut statement = conn.prepare_cached(
-        "SELECT s.id, s.siri_id, s.name, v.transport, v.route_num, ss.sister_id
+        "SELECT s.id, s.siri_id, s.name, v.transport, v.route_num, ss.sister_id,
+                MAX(v.destination_key != ?1)
          FROM stops s
          LEFT JOIN stop_sisters ss ON ss.stop_id = s.id
          JOIN variant_stops vs ON vs.stop_id = s.id
@@ -470,7 +473,7 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
          GROUP BY s.id, v.transport, v.route_num
          ORDER BY s.id",
     )?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([DEPOT_DESTINATION_KEY], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -478,6 +481,7 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, Option<String>>(5)?,
+            row.get::<_, bool>(6)?,
         ))
     })?;
     let mut stops: Vec<SearchStop> = Vec::new();
@@ -493,7 +497,7 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
         stop.routes = routes.drain(..).map(RouteType::from).collect();
     };
     for row in rows {
-        let (stop_id, siri_id, name, transport, route_num, sister_id) = row?;
+        let (stop_id, siri_id, name, transport, route_num, sister_id, not_depot_only) = row?;
         if stops.last().is_none_or(|stop| stop.stop_id != stop_id) {
             if let Some(stop) = stops.last_mut() {
                 finish(stop, &mut routes);
@@ -506,7 +510,9 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
                 routes: Vec::new(),
             });
         }
-        routes.push((transport, route_num));
+        if not_depot_only {
+            routes.push((transport, route_num));
+        }
     }
     if let Some(stop) = stops.last_mut() {
         finish(stop, &mut routes);
@@ -999,6 +1005,17 @@ mod tests {
             .map(|entry| (entry.minute, entry.trip.trip_id))
             .collect();
         assert_eq!(trips, [(245, 9), (245, 2), (300, 3)]);
+    }
+
+    #[test]
+    fn search_lists_no_depot_only_route_but_keeps_its_stop() {
+        let conn = test_fixtures::db();
+        let stops = search_stops(&conn).unwrap();
+        let find = |id: &str| stops.iter().find(|stop| stop.stop_id == id).unwrap();
+        // Only the depot's own stop, served by a depot-only line: found, no badges.
+        assert!(find("10012-1").routes.is_empty());
+        // Viru also has bus 5 going to Kadriorg, which runs normally there.
+        assert!(find("10001-1").routes.contains(&bus("5")));
     }
 
     #[test]

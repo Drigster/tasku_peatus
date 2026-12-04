@@ -361,6 +361,10 @@ impl ServiceClock {
     }
 }
 
+/// How long before it leaves a depot run of a line that only passes the stop
+/// on its way to the depot is listed.
+const DEPOT_RUN_LEAD_MINUTES: u32 = 60;
+
 /// Builds a stop's departure rows: one per route, merging the timetable with
 /// the live feed, ordered by how soon each departs. `timetable` is the stop's
 /// timetable for the service day in `clock`, ordered by minute, as
@@ -406,24 +410,27 @@ pub(crate) fn build_rows(
 
     // One row per route: every variant of a line is merged, so the same line
     // can contribute times with several destinations.
-    let mut grouped: Vec<(RouteType, u32, Vec<Upcoming>)> = Vec::new();
+    // Each route's cutoff, whether it only runs to the depot here (worked
+    // out when first needed), and its times so far.
+    let mut grouped: Vec<(RouteType, u32, Option<bool>, Vec<Upcoming>)> = Vec::new();
 
     for entry in &timetable[start..] {
         let index = match grouped
             .iter()
-            .position(|(known, _, _)| known == &entry.route_type)
+            .position(|(known, _, _, _)| known == &entry.route_type)
         {
             Some(index) => index,
             None => {
                 grouped.push((
                     entry.route_type.clone(),
                     cutoff(&entry.route_type),
+                    None,
                     Vec::new(),
                 ));
                 grouped.len() - 1
             }
         };
-        let (route_type, route_cutoff, upcoming) = &mut grouped[index];
+        let (route_type, route_cutoff, depot_only, upcoming) = &mut grouped[index];
 
         // The timetable is ordered by minute, so the first few kept are the
         // earliest.
@@ -436,6 +443,20 @@ pub(crate) fn build_rows(
         // in the day.
         if now_minutes < NIGHT_ENDS_MINUTES && entry.minute >= MINUTES_PER_DAY {
             continue;
+        }
+        // Some lines pass a stop only on their evening runs to the depot.
+        // Their runs are listed from shortly before, rather than giving them
+        // a row all day. A line that also runs normally here keeps its
+        // depot runs among its times.
+        if entry.to_depot && entry.minute > now_minutes + DEPOT_RUN_LEAD_MINUTES {
+            let depot_only = *depot_only.get_or_insert_with(|| {
+                !timetable
+                    .iter()
+                    .any(|other| !other.to_depot && &other.route_type == route_type)
+            });
+            if depot_only {
+                continue;
+            }
         }
         // Past minutes survive only while the feed still lists them, so a
         // merely-missed departure stays out.
@@ -460,7 +481,7 @@ pub(crate) fn build_rows(
 
     let grouped = grouped
         .into_iter()
-        .map(|(route_type, _, upcoming)| (route_type, upcoming));
+        .map(|(route_type, _, _, upcoming)| (route_type, upcoming));
 
     let mut rows: Vec<(RouteType, DepartureTimes)> = Vec::new();
 
@@ -1047,6 +1068,72 @@ mod tests {
         let rows = rows_at("10001-1", &Departures::new(), clock(WEDNESDAY, 3, 8, 1));
         assert_eq!(texts(row(&rows, &bus("5")))[0], "08:15");
         assert_eq!(texts(row(&rows, &tram("T1"))), ["08:20"]);
+    }
+
+    /// One timetabled run of `route_type` at `minute`.
+    fn run(route_type: RouteType, minute: u32, to_depot: bool) -> TimetableEntry {
+        TimetableEntry {
+            route_type,
+            minute,
+            destination_name: if to_depot {
+                "Pärnu mnt depoo"
+            } else {
+                "Tondi"
+            }
+            .into(),
+            to_depot,
+            trip: TripRef {
+                trip_id: i64::from(minute),
+                seq: 0,
+            },
+        }
+    }
+
+    fn texts_at(
+        timetable: &[TimetableEntry],
+        route_type: &RouteType,
+        hours: u32,
+        minutes: u32,
+    ) -> Vec<String> {
+        let rows = build_rows(
+            timetable,
+            None,
+            &HashSet::new(),
+            clock(WEDNESDAY, 3, hours, minutes),
+        );
+        rows.iter()
+            .find(|(known, _)| known == route_type)
+            .map(|(_, times)| texts(times).into_iter().map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_line_that_only_runs_to_the_depot_here_shows_from_an_hour_before() {
+        // Like T2 at Viru 12102-1: only its evening runs to the depot pass.
+        let timetable = [
+            run(tram("T2"), 21 * 60 + 41, true),
+            run(tram("T2"), 22 * 60 + 4, true),
+        ];
+        assert!(
+            texts_at(&timetable, &tram("T2"), 12, 0).is_empty(),
+            "no row yet"
+        );
+        assert!(texts_at(&timetable, &tram("T2"), 20, 40).is_empty());
+        assert_eq!(texts_at(&timetable, &tram("T2"), 20, 41), ["21:41"]);
+        assert_eq!(
+            texts_at(&timetable, &tram("T2"), 21, 30),
+            ["21:41", "22:04"]
+        );
+    }
+
+    #[test]
+    fn a_line_that_also_runs_normally_keeps_its_depot_runs() {
+        // Like T4 at Viru 12102-1: normal runs, and late runs to the depot.
+        let timetable = [
+            run(tram("T4"), 12 * 60 + 30, false),
+            run(tram("T4"), 24 * 60 + 36, true),
+        ];
+        assert_eq!(texts_at(&timetable, &tram("T4"), 12, 0), ["12:30", "00:36"]);
     }
 
     #[test]
