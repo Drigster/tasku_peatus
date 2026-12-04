@@ -127,11 +127,11 @@ impl Feed {
 
 /// A service day's minutes keep counting past midnight; its runs from this
 /// minute on run on the next calendar day.
-const MINUTES_PER_DAY: u32 = 24 * 60;
+pub(crate) const MINUTES_PER_DAY: u32 = 24 * 60;
 
 /// By this time the night before's runs after midnight have all left: the
 /// latest in the feed is at 04:05, and 06:00 leaves room for lateness.
-const NIGHT_ENDS_MINUTES: u32 = 6 * 60;
+pub(crate) const NIGHT_ENDS_MINUTES: u32 = 6 * 60;
 
 /// One timetabled departure from a stop on a given service day.
 #[derive(Debug, Clone, PartialEq)]
@@ -447,6 +447,9 @@ pub fn stop_timetable(
 ///
 /// Later in the day those runs have all left, so they aren't looked up: that
 /// takes as long again as the day's own timetable.
+///
+/// Today's own runs after midnight stay in: the result is kept for the whole
+/// service day, and by evening they are the next runs.
 pub fn service_timetable(
     conn: &Connection,
     stop_id: &str,
@@ -454,7 +457,7 @@ pub fn service_timetable(
     weekday: u8,
     now_minutes: u32,
 ) -> rusqlite::Result<Vec<TimetableEntry>> {
-    let mut entries = stop_timetable(conn, stop_id, day, weekday)?;
+    let entries = stop_timetable(conn, stop_id, day, weekday)?;
     if now_minutes >= NIGHT_ENDS_MINUTES {
         return Ok(entries);
     }
@@ -465,15 +468,39 @@ pub fn service_timetable(
         previous_weekday(weekday),
         MINUTES_PER_DAY,
     )?;
-    if !night_before.is_empty() {
-        entries.extend(night_before.into_iter().map(|entry| TimetableEntry {
+    Ok(merge_night_before(entries, night_before))
+}
+
+/// Adds the night before's runs after midnight to today's timetable, a day
+/// earlier. Where both days have a run on the same route at the same minute,
+/// only the night before's is kept: it comes first, so a live departure at
+/// that minute is matched to it, and the row doesn't list the time twice.
+fn merge_night_before(
+    today: Vec<TimetableEntry>,
+    night_before: Vec<TimetableEntry>,
+) -> Vec<TimetableEntry> {
+    if night_before.is_empty() {
+        return today;
+    }
+    let mut entries: Vec<TimetableEntry> = night_before
+        .into_iter()
+        .map(|entry| TimetableEntry {
             minute: entry.minute - MINUTES_PER_DAY,
             ..entry
-        }));
-        // Stable, so equal minutes keep each day's order.
-        entries.sort_by_key(|entry| entry.minute);
+        })
+        .collect();
+    let night_count = entries.len();
+    for entry in today {
+        let taken = entries[..night_count]
+            .iter()
+            .any(|night| night.minute == entry.minute && night.route_type == entry.route_type);
+        if !taken {
+            entries.push(entry);
+        }
     }
-    Ok(entries)
+    // Stable, so at equal minutes the night before's runs stay first.
+    entries.sort_by_key(|entry| entry.minute);
+    entries
 }
 
 /// The departures from `stop_id` on service day `day` from minute
@@ -764,6 +791,32 @@ mod tests {
             service_timetable(&conn, "10011-1", WEDNESDAY, 3, 12 * 60).unwrap(),
             stop_timetable(&conn, "10011-1", WEDNESDAY, 3).unwrap()
         );
+    }
+
+    #[test]
+    fn a_run_on_both_days_at_the_same_minute_keeps_the_night_befores() {
+        let entry = |route_type: RouteType, minute: u32, trip_id: i64| TimetableEntry {
+            route_type,
+            minute,
+            destination_name: String::new(),
+            to_depot: false,
+            trip: TripRef { trip_id, seq: 0 },
+        };
+        // Wednesday's own 04:05 and Tuesday's 28:05 on bus 5, and a tram at
+        // the same minute that only Wednesday has.
+        let today = vec![
+            entry(bus("5"), 245, 1),
+            entry(RouteType::Tram("T1".into()), 245, 2),
+            entry(bus("5"), 300, 3),
+        ];
+        let night_before = vec![entry(bus("5"), MINUTES_PER_DAY + 245, 9)];
+
+        let merged = merge_night_before(today, night_before);
+        let trips: Vec<(u32, i64)> = merged
+            .iter()
+            .map(|entry| (entry.minute, entry.trip.trip_id))
+            .collect();
+        assert_eq!(trips, [(245, 9), (245, 2), (300, 3)]);
     }
 
     #[test]

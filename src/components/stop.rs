@@ -14,7 +14,7 @@ use crate::{
     },
     launch_config::DataChannel,
     utils::transit::{
-        db::{TimetableEntry, TripRef},
+        db::{MINUTES_PER_DAY, NIGHT_ENDS_MINUTES, TimetableEntry, TripRef},
         parsers::{departures::Departure, routes::RouteType, stops::StopRadius},
     },
 };
@@ -207,12 +207,16 @@ impl Component for StopDepartures {
         let primary = theme.read().colors.primary;
 
         // A stop whose timetable is still loading shows its live rows alone.
+        // So does one whose timetable is for the day before: just after
+        // midnight, until the new day's lookup is applied, its minutes would
+        // be read against the new day's clock.
+        let clock = ServiceClock::now();
         let data = radio.read();
-        let timetable = data
-            .transit_data
-            .timetables
+        let timetables = &data.transit_data.timetables;
+        let timetable = timetables
             .stops
             .get(&self.stop_id)
+            .filter(|_| timetables.day == clock.today)
             .map(Vec::as_slice)
             .unwrap_or_default();
 
@@ -221,7 +225,7 @@ impl Component for StopDepartures {
             timetable,
             departures.get(&self.siri_id),
             &depot_destinations.read(),
-            ServiceClock::now(),
+            clock,
         );
         log_first_rows(&rows);
 
@@ -355,8 +359,10 @@ impl ServiceClock {
 
 /// Builds a stop's departure rows: one per route, merging the timetable with
 /// the live feed, ordered by how soon each departs. `timetable` is the stop's
-/// timetable for the service day in `clock`, ordered by minute (see
-/// [`crate::utils::transit::db::stop_timetable`]).
+/// timetable for the service day in `clock`, ordered by minute, as
+/// [`crate::utils::transit::db::service_timetable`] gives it: in the small
+/// hours it also holds the night before's runs after midnight, moved back a
+/// day so they count from the same midnight as `clock`.
 pub(crate) fn build_rows(
     timetable: &[TimetableEntry],
     stop_departures: Option<&HashMap<RouteType, Vec<Departure>>>,
@@ -418,6 +424,13 @@ pub(crate) fn build_rows(
         // The timetable is ordered by minute, so the first few kept are the
         // earliest.
         if entry.minute <= *route_cutoff || upcoming.len() >= DISPLAYED_SCHEDULED_TIMES {
+            continue;
+        }
+        // In the small hours, today's own runs after midnight are almost a
+        // day away, but their clock time reads as soon, the same as the night
+        // before's runs at that time: "00:30, 00:30". They show again later
+        // in the day.
+        if now_minutes < NIGHT_ENDS_MINUTES && entry.minute >= MINUTES_PER_DAY {
             continue;
         }
         // Past minutes survive only while the feed still lists them, so a
@@ -1079,6 +1092,40 @@ mod tests {
     #[test]
     fn times_past_midnight_show_as_the_next_day() {
         let rows = rows_at("10011-1", &Departures::new(), clock(WEDNESDAY, 3, 23, 55));
+        let bus = row(&rows, &bus("5"));
+        assert_eq!(texts(bus), ["00:04"]);
+        assert_eq!(bus.next_scheduled, Some(1444));
+    }
+
+    #[test]
+    fn in_the_small_hours_tonights_runs_after_midnight_are_left_out() {
+        // A night route with a 00:30 run every night. At 00:01 Tuesday's is
+        // 29 minutes away, and Wednesday's (1470) almost a day: it reads as
+        // the same 00:30, so it isn't listed.
+        let entry = |minute: u32, trip_id: i64| TimetableEntry {
+            route_type: bus("N1"),
+            minute,
+            destination_name: "Kadriorg".into(),
+            to_depot: false,
+            trip: TripRef { trip_id, seq: 0 },
+        };
+        let timetable = [entry(30, 1), entry(1470, 2)];
+        let rows = build_rows(&timetable, None, &HashSet::new(), clock(WEDNESDAY, 3, 0, 1));
+        assert_eq!(texts(row(&rows, &bus("N1"))), ["00:30"]);
+    }
+
+    #[test]
+    fn a_timetable_loaded_after_midnight_still_shows_tonights_runs() {
+        // Timetables are loaded once per service day, so the one looked up
+        // at 00:01 is the one the cards use at 23:55.
+        let conn = test_fixtures::db();
+        let timetable = db::service_timetable(&conn, "10011-1", WEDNESDAY, 3, 1).unwrap();
+        let rows = build_rows(
+            &timetable,
+            None,
+            &db::depot_destinations(&conn).unwrap(),
+            clock(WEDNESDAY, 3, 23, 55),
+        );
         let bus = row(&rows, &bus("5"));
         assert_eq!(texts(bus), ["00:04"]);
         assert_eq!(bus.next_scheduled, Some(1444));
