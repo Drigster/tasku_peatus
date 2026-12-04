@@ -158,7 +158,10 @@ fn bench_speed() {
         "1. import both feeds (no network)",
         &measure(10, || imp::import(&stops_txt, &routes_txt, &dir)),
     );
-    println!("   cache on disk: {:.1} MiB", dir_size(&dir) as f64 / 1048576.0);
+    println!(
+        "   cache on disk: {:.1} MiB",
+        dir_size(&dir) as f64 / 1048576.0
+    );
 
     report("2. start with a cache", &measure(30, || imp::start(&dir)));
     let data = imp::start(&dir);
@@ -214,7 +217,10 @@ fn bench_speed() {
                 &timing,
             );
             if let Some(timing) = imp::rows_rendered(&data, &nearby, clock) {
-                report(&format!("   4b. later renders, {name}, {clock_name}"), &timing);
+                report(
+                    &format!("   4b. later renders, {name}, {clock_name}"),
+                    &timing,
+                );
             }
         }
     }
@@ -227,7 +233,10 @@ fn bench_speed() {
     for query in ["volta", "parnu", "kadriog", "1218", "a"] {
         let timing = measure(1000, || index.search(query).len());
         report(
-            &format!("6. search {query:?} ({} results)", index.search(query).len()),
+            &format!(
+                "6. search {query:?} ({} results)",
+                index.search(query).len()
+            ),
             &timing,
         );
     }
@@ -364,9 +373,7 @@ mod imp {
         Some(super::measure(200, || {
             timetables
                 .iter()
-                .map(|timetable| {
-                    build_rows(timetable, None, &data.depot_destinations, clock).len()
-                })
+                .map(|timetable| build_rows(timetable, None, &data.depot_destinations, clock).len())
                 .sum::<usize>()
         }))
     }

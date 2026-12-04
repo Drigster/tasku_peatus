@@ -277,7 +277,10 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
     use_hook(|| {
         let mut state = state.clone();
         spawn(async move {
-            log::debug!("Startup: timetable refresh starts at {} ms", ms_since_start());
+            log::debug!(
+                "Startup: timetable refresh starts at {} ms",
+                ms_since_start()
+            );
             let db_path = db::path();
             // Not waited for: nothing depends on it.
             blocking::unblock(|| {
@@ -348,8 +351,16 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
                 current.is_none() && current_favourites.is_empty() && current_opened.is_empty();
             log::debug!(
                 "Startup: prepared depots {}, prepared stops {}",
-                if prepared_depots.is_some() { "used" } else { "not used" },
-                if pending.is_some() { "used" } else { "not used" },
+                if prepared_depots.is_some() {
+                    "used"
+                } else {
+                    "not used"
+                },
+                if pending.is_some() {
+                    "used"
+                } else {
+                    "not used"
+                },
             );
 
             let read = match (prepared_depots, pending) {
@@ -408,7 +419,9 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
 /// day changes, and already before the timetables are ready: that result is
 /// kept aside for [`use_timetable_database`] to publish.
 fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
-    let ready = radio.slice(DataChannel::StopsUpdate, |s| &s.transit_data.timetable_ready);
+    let ready = radio.slice(DataChannel::StopsUpdate, |s| {
+        &s.transit_data.timetable_ready
+    });
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
@@ -511,12 +524,23 @@ mod tests {
         let conn = test_fixtures::db();
         let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
         let favourites = vec!["10011-1".to_string(), "10001-1".to_string()];
-        let lookup =
-            look_up(&conn, Some(CENTER), &favourites, &[], clock, &HashSet::new()).unwrap();
+        let lookup = look_up(
+            &conn,
+            Some(CENTER),
+            &favourites,
+            &[],
+            clock,
+            &HashSet::new(),
+        )
+        .unwrap();
 
         assert!(!ids(&lookup.nearby).contains(&"10011-1"));
         assert_eq!(ids(&lookup.favourite_stops), ["10001-1", "10011-1"]);
-        let loaded: Vec<&str> = lookup.new_timetables.iter().map(|(id, _)| id.as_str()).collect();
+        let loaded: Vec<&str> = lookup
+            .new_timetables
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
         assert!(loaded.contains(&"10011-1"));
         // Viru is both nearby and a favourite: loaded once.
         assert_eq!(loaded.iter().filter(|id| **id == "10001-1").count(), 1);
@@ -526,8 +550,15 @@ mod tests {
     fn favourites_are_looked_up_without_a_location() {
         let conn = test_fixtures::db();
         let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
-        let lookup =
-            look_up(&conn, None, &["10011-1".to_string()], &[], clock, &HashSet::new()).unwrap();
+        let lookup = look_up(
+            &conn,
+            None,
+            &["10011-1".to_string()],
+            &[],
+            clock,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert!(lookup.nearby.is_empty());
         assert_eq!(ids(&lookup.favourite_stops), ["10011-1"]);
         assert_eq!(lookup.favourite_stops[0].distance, None);
@@ -538,8 +569,15 @@ mod tests {
     fn an_opened_search_result_comes_with_its_timetable() {
         let conn = test_fixtures::db();
         let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
-        let lookup =
-            look_up(&conn, None, &[], &["10013-1".to_string()], clock, &HashSet::new()).unwrap();
+        let lookup = look_up(
+            &conn,
+            None,
+            &[],
+            &["10013-1".to_string()],
+            clock,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert!(lookup.favourite_stops.is_empty());
         assert_eq!(ids(&lookup.opened_stops), ["10013-1"]);
         assert_eq!(lookup.new_timetables.len(), 1);

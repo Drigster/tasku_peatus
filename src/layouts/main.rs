@@ -179,7 +179,11 @@ fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: C
         .child(
             label()
                 .font_size(12.0)
-                .font_weight(if active { FontWeight::BOLD } else { FontWeight::NORMAL })
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
                 .color(color)
                 .text(name),
         )

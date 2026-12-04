@@ -276,7 +276,12 @@ pub fn stops_near(
            AND EXISTS (SELECT 1 FROM variant_stops WHERE variant_stops.stop_id = stops.id)",
     )?;
     let rows = statement.query_map(
-        params![lat - lat_delta, lat + lat_delta, lon - lon_delta, lon + lon_delta],
+        params![
+            lat - lat_delta,
+            lat + lat_delta,
+            lon - lon_delta,
+            lon + lon_delta
+        ],
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -388,7 +393,8 @@ pub fn stops_by_id(
     ids: &[String],
     location: Option<(f64, f64)>,
 ) -> rusqlite::Result<Vec<StopRadius>> {
-    let mut statement = conn.prepare_cached("SELECT siri_id, name, lat, lon FROM stops WHERE id = ?1")?;
+    let mut statement =
+        conn.prepare_cached("SELECT siri_id, name, lat, lon FROM stops WHERE id = ?1")?;
     let mut stops = Vec::new();
     for id in ids {
         let found = statement
@@ -574,8 +580,9 @@ pub fn trip_stops(conn: &Connection, trip_id: i64) -> rusqlite::Result<Vec<TripS
 /// name but no destination key, so this is how a live-only departure is
 /// recognised as a depot run.
 pub fn depot_destinations(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
-    let mut statement = conn
-        .prepare_cached("SELECT DISTINCT destination_name FROM variants WHERE destination_key = ?1")?;
+    let mut statement = conn.prepare_cached(
+        "SELECT DISTINCT destination_name FROM variants WHERE destination_key = ?1",
+    )?;
     let rows = statement.query_map([DEPOT_DESTINATION_KEY], |row| row.get(0))?;
     rows.collect()
 }
@@ -650,11 +657,18 @@ mod tests {
         let viru = stops.iter().find(|stop| stop.stop_id == "10001-1").unwrap();
         assert_eq!(viru.name, "Viru");
         assert_eq!(viru.siri_id, "1001");
-        assert_eq!(viru.routes.first(), Some(&RouteType::Tram("T1".to_string())));
+        assert_eq!(
+            viru.routes.first(),
+            Some(&RouteType::Tram("T1".to_string()))
+        );
         assert!(viru.routes.contains(&RouteType::Trol("3".to_string())));
         assert!(viru.routes.contains(&RouteType::Bus("5".to_string())));
         // Unserved and unparsable stops aren't searchable.
-        assert!(!stops.iter().any(|stop| stop.name == "Tühi peatus" || stop.name == "Vigane"));
+        assert!(
+            !stops
+                .iter()
+                .any(|stop| stop.name == "Tühi peatus" || stop.name == "Vigane")
+        );
     }
 
     // --- favourites -------------------------------------------------------
@@ -667,7 +681,12 @@ mod tests {
     fn favourites_are_found_wherever_they_are_nearest_first() {
         let conn = test_fixtures::db();
         // Kadriorg is far from Viru; Hobujaama is 300 m away.
-        let found = stops_by_id(&conn, &ids(&["10011-1", "10004-1", "10001-1"]), Some(CENTER)).unwrap();
+        let found = stops_by_id(
+            &conn,
+            &ids(&["10011-1", "10004-1", "10001-1"]),
+            Some(CENTER),
+        )
+        .unwrap();
         let order: Vec<&str> = found.iter().map(|stop| stop.stop_id.as_str()).collect();
         assert_eq!(order, ["10001-1", "10004-1", "10011-1"]);
         assert_eq!(found[0].distance, Some(0));
@@ -678,7 +697,12 @@ mod tests {
     #[test]
     fn without_a_location_favourites_have_no_distance_and_go_by_name() {
         let conn = test_fixtures::db();
-        let found = stops_by_id(&conn, &ids(&["10002-1", "10011-1", "10001-2", "10001-1"]), None).unwrap();
+        let found = stops_by_id(
+            &conn,
+            &ids(&["10002-1", "10011-1", "10001-2", "10001-1"]),
+            None,
+        )
+        .unwrap();
         let shown: Vec<(&str, &str)> = found
             .iter()
             .map(|stop| (stop.name.as_str(), stop.stop_id.as_str()))
@@ -686,7 +710,12 @@ mod tests {
         // Two platforms named Viru stay apart.
         assert_eq!(
             shown,
-            [("Kadriorg", "10011-1"), ("Kaubamaja", "10002-1"), ("Viru", "10001-1"), ("Viru", "10001-2")]
+            [
+                ("Kadriorg", "10011-1"),
+                ("Kaubamaja", "10002-1"),
+                ("Viru", "10001-1"),
+                ("Viru", "10001-2")
+            ]
         );
         assert!(found.iter().all(|stop| stop.distance.is_none()));
     }
@@ -716,7 +745,13 @@ mod tests {
         let depot = viru.iter().find(|entry| entry.minute == 1300).unwrap();
         assert!(depot.to_depot);
         assert_eq!(depot.destination_name, "Pärnu mnt depoo");
-        assert!(!viru.iter().find(|entry| entry.minute == 480).unwrap().to_depot);
+        assert!(
+            !viru
+                .iter()
+                .find(|entry| entry.minute == 480)
+                .unwrap()
+                .to_depot
+        );
     }
 
     #[test]
@@ -725,7 +760,10 @@ mod tests {
         let trol = RouteType::Trol("3".into());
         // 700 weekends, 720 Monday to Friday, 730 Monday to Thursday, 800 daily.
         let on = |day: u32, weekday: u8| {
-            minutes(&stop_timetable(&conn, "10001-1", day, weekday).unwrap(), &trol)
+            minutes(
+                &stop_timetable(&conn, "10001-1", day, weekday).unwrap(),
+                &trol,
+            )
         };
         assert_eq!(on(WEDNESDAY, 3), [720, 730, 800]);
         assert_eq!(on(WEDNESDAY + 2, 5), [720, 800]);
@@ -839,7 +877,10 @@ mod tests {
     }
 
     fn names_and_minutes(stops: &[TripStop]) -> Vec<(&str, u32)> {
-        stops.iter().map(|stop| (stop.name.as_str(), stop.minute)).collect()
+        stops
+            .iter()
+            .map(|stop| (stop.name.as_str(), stop.minute))
+            .collect()
     }
 
     #[test]
@@ -849,7 +890,12 @@ mod tests {
         assert_eq!(trip.seq, 0);
         assert_eq!(
             names_and_minutes(&stops),
-            [("Viru", 480), ("Kaubamaja", 482), ("Linnahall", 487), ("Kadriorg", 492)]
+            [
+                ("Viru", 480),
+                ("Kaubamaja", 482),
+                ("Linnahall", 487),
+                ("Kadriorg", 492)
+            ]
         );
 
         // From Kaubamaja the same trip is found, one stop in.
@@ -879,7 +925,9 @@ mod tests {
     fn a_stop_missing_from_the_stops_feed_has_no_name() {
         let mut conn = test_fixtures::db();
         replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
-        let entry = stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap().remove(0);
+        let entry = stop_timetable(&conn, "10001-1", WEDNESDAY, 3)
+            .unwrap()
+            .remove(0);
         let stops = trip_stops(&conn, entry.trip.trip_id).unwrap();
         assert!(!stops.is_empty());
         assert!(stops.iter().all(|stop| stop.name.is_empty()));
@@ -929,8 +977,16 @@ mod tests {
         let mut conn = test_fixtures::db();
         replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
 
-        assert!(stops_near(&conn, CENTER.0, CENTER.1, 150.0).unwrap().is_empty());
-        assert!(!stop_timetable(&conn, "10001-1", WEDNESDAY, 3).unwrap().is_empty());
+        assert!(
+            stops_near(&conn, CENTER.0, CENTER.1, 150.0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !stop_timetable(&conn, "10001-1", WEDNESDAY, 3)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
