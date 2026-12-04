@@ -1,7 +1,10 @@
 package dev.drigster.taskupeatus
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.ContextWrapper
 import android.os.Build
 import android.view.WindowInsets
@@ -29,6 +32,17 @@ object AndroidUiHelper {
                 rootInsets.systemWindowInsetBottom.toFloat(),
                 rootInsets.systemWindowInsetLeft.toFloat()
             )
+        }
+    }
+
+    @JvmStatic
+    fun openUrl(context: Context, url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            android.util.Log.w("tasku_peatus", "No app can open $url", e)
         }
     }
 

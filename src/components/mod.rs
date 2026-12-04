@@ -12,3 +12,5 @@ mod search_result;
 pub use search_result::*;
 mod rebuild_prompt;
 pub use rebuild_prompt::*;
+mod update_prompt;
+pub use update_prompt::*;

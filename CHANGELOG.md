@@ -6,6 +6,14 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-04
+
+### Added
+
+- **Update checker:** at startup the app checks GitHub for a newer release. When one exists,
+  a prompt above the bottom bar links to its release page. **Later** hides it until the
+  next launch.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

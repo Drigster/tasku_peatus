@@ -1,6 +1,6 @@
 [package]
 name = "tasku_peatus"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 
 [features]
@@ -29,6 +29,7 @@ regex = "1.13.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 smol = "2.0.2"
+serde_json = "1.0.154"
 ureq = "3.5.2"
 zbus = { version = "6.3.0", optional = true }
 
