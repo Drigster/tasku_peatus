@@ -2,15 +2,31 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-// The app's version is set once, in Cargo.toml.
-val cargoVersion: String = rootProject.file("../Cargo.toml").readLines()
-    .first { it.startsWith("version = ") }
-    .substringAfter('"').substringBefore('"')
+// The app's version is set once, in Cargo.toml's [package] section.
+val cargoVersion: String = run {
+    val lines = rootProject.file("../Cargo.toml").readLines()
+    val start = lines.indexOfFirst { it.trim() == "[package]" }
+    check(start >= 0) { "Cargo.toml has no [package] section" }
+    val versionLine = Regex("""^\s*version\s*=\s*"([^"]+)"""")
+    lines.drop(start + 1)
+        .takeWhile { !it.trim().startsWith("[") }
+        .firstNotNullOfOrNull { versionLine.find(it)?.groupValues?.get(1) }
+        ?: error("Cargo.toml's [package] section has no version = \"x.y.z\" line")
+}
 
-// 1.2.3 becomes 10203, so every release's code is higher than the last.
-val cargoVersionCode: Int = cargoVersion.split('.')
-    .map { it.toInt() }
-    .let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
+// 1.2.3 becomes 10203, so every release's code is higher than the last. That
+// only holds for plain x.y.z versions with minor and patch under 100: 0.6.100
+// would get 0.7.0's code, and a pre-release (0.7.0-rc.1) the code of its
+// release, which then couldn't be installed over it.
+val cargoVersionCode: Int = run {
+    val parts = Regex("""^(\d+)\.(\d+)\.(\d+)$""").find(cargoVersion)?.destructured
+        ?: error("Cargo version $cargoVersion isn't x.y.z, so it has no versionCode")
+    val (major, minor, patch) = parts.toList().map { it.toInt() }
+    check(minor < 100 && patch < 100) {
+        "Cargo version $cargoVersion: minor and patch must be under 100 for the versionCode"
+    }
+    major * 10000 + minor * 100 + patch
+}
 
 android {
     namespace = "dev.drigster.taskupeatus"
