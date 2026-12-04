@@ -18,13 +18,13 @@ use smol::stream::StreamExt;
 
 use crate::{
     components::ServiceClock,
-    launch_config::{Data, DataChannel, ms_since_start},
+    launch_config::{Data, DataChannel, RebuildAnswer, RebuildRequest, ms_since_start},
     utils::{
         preferences::app_cache_dir,
         transit::{
             StopTimetables,
             cache::{LoadError, Refreshed},
-            db::{self, TimetableEntry},
+            db::{self, TimetableEntry, Upgrade},
             parsers::{routes::refresh_routes, stops::StopRadius, stops::refresh_stops},
         },
     },
@@ -294,24 +294,50 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
             );
             let db_path = db::path();
 
-            // Saved timetables that can't be migrated would be deleted and
-            // downloaded again, so the user is asked first.
-            let rebuild_from = blocking::unblock({
+            // Saved timetables that can't be fully migrated are only
+            // replaced once the user agrees. Where the developer marked the
+            // missing data as optional, they can also keep them for now.
+            let upgrade = blocking::unblock({
                 let db_path = db_path.clone();
-                move || db::needs_rebuild(&db_path)
+                move || db::upgrade(&db_path)
             })
             .await;
-            if let Ok(Some(version)) = rebuild_from {
+            let ask = match upgrade {
+                Ok(Upgrade::Rebuild { version }) => Some((version, false)),
+                Ok(Upgrade::Blank { version }) => Some((version, true)),
+                Ok(Upgrade::Silent) => None,
+                Err(e) => {
+                    log::error!("Could not check the timetable database's version: {e}");
+                    None
+                }
+            };
+            if let Some((version, can_wait)) = ask {
                 log::warn!(
-                    "Timetable database is version {version}, which can't be migrated to {}; \
-                     asking before downloading the timetables again",
+                    "Timetable database is version {version}, which can't be fully migrated \
+                     to {}; asking before downloading the timetables again",
                     db::SCHEMA_VERSION
                 );
-                let (agree, mut agreed) = futures_channel::mpsc::unbounded();
-                *timetable_rebuild.write() = Some(agree);
-                agreed.next().await;
+                let (answer, mut answers) = futures_channel::mpsc::unbounded();
+                *timetable_rebuild.write() = Some(RebuildRequest { can_wait, answer });
+                let choice = answers.next().await.unwrap_or(RebuildAnswer::DownloadNow);
                 *timetable_rebuild.write() = None;
-                log::info!("The user agreed to download the timetables again");
+                match choice {
+                    RebuildAnswer::DownloadNow => {
+                        log::info!("The user chose to download the timetables again");
+                        let rebuilt = blocking::unblock({
+                            let db_path = db_path.clone();
+                            move || db::rebuild(&db_path)
+                        })
+                        .await;
+                        if let Err(e) = rebuilt {
+                            log::error!("Could not empty the timetable database: {e}");
+                        }
+                    }
+                    RebuildAnswer::Later => log::info!(
+                        "The user kept the saved timetables; the missing data fills with \
+                         the next download"
+                    ),
+                }
             }
 
             // Not waited for: nothing depends on it.

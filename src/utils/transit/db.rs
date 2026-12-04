@@ -31,20 +31,39 @@ use crate::utils::{
     },
 };
 
-/// Bump on any change to [`SCHEMA`], and add a step to [`MIGRATIONS`] for
-/// it. An older database is migrated when every step from its version has a
-/// migration; otherwise, or when it is newer, it is emptied and rebuilt, and
-/// the next start downloads both feeds again.
+/// Bump on any change to [`SCHEMA`], and add a [`Step`] to [`MIGRATIONS`]
+/// for it. An older database is migrated when no step from its version is a
+/// [`Step::Rebuild`]; otherwise, or when it is newer, it is emptied and
+/// rebuilt, and the next start downloads both feeds again.
 pub const SCHEMA_VERSION: i32 = 2;
 
 /// Changes a database from one schema version to the next, in the
 /// transaction that checks the version.
 type Migration = fn(&Transaction) -> rusqlite::Result<()>;
 
+/// How a schema version is reached from the one before. The developer who
+/// changes the schema decides which kind it is.
+#[derive(Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "for future schema changes; no step needs them yet"
+)]
+enum Step {
+    /// Changes the database and keeps all its data. The user isn't asked.
+    Keep(Migration),
+    /// Changes the database, but leaves something blank that only a download
+    /// fills, and the app works without it. The user can download the
+    /// timetables again now, or later: the blanks fill the next time a feed
+    /// is downloaded.
+    Blank(Migration),
+    /// The data can't be kept. The user is asked, then the database is
+    /// emptied and downloaded again.
+    Rebuild,
+}
+
 /// One step per schema version after the first: entry `i` takes a database
-/// from version `i + 1` to `i + 2`. `None` for a change that can't keep the
-/// data, so a database from before it is rebuilt.
-const MIGRATIONS: [Option<Migration>; SCHEMA_VERSION as usize - 1] = [Some(add_stop_sisters)];
+/// from version `i + 1` to `i + 2`.
+const MIGRATIONS: [Step; SCHEMA_VERSION as usize - 1] = [Step::Keep(add_stop_sisters)];
 
 /// Version 2: stop sisters, worked out from the data already there.
 fn add_stop_sisters(tx: &Transaction) -> rusqlite::Result<()> {
@@ -242,50 +261,94 @@ fn ensure_schema(conn: &mut Connection) -> rusqlite::Result<()> {
     if version == SCHEMA_VERSION {
         return tx.commit();
     }
-    if let Some(steps) = migrations_from(version) {
-        log::info!("Timetable database is version {version}, migrating to {SCHEMA_VERSION}");
-        for step in steps {
-            step(&tx)?;
+    match upgrade_for(version, &MIGRATIONS) {
+        Upgrade::Silent | Upgrade::Blank { .. } if version != 0 => {
+            log::info!("Timetable database is version {version}, migrating to {SCHEMA_VERSION}");
+            for step in &MIGRATIONS[version as usize - 1..] {
+                match step {
+                    Step::Keep(migrate) | Step::Blank(migrate) => migrate(&tx)?,
+                    Step::Rebuild => unreachable!("upgrade_for rebuilds across this step"),
+                }
+            }
         }
-    } else {
-        if version != 0 {
-            log::info!("Timetable database is version {version}, rebuilding as {SCHEMA_VERSION}");
+        _ => {
+            if version != 0 {
+                log::info!(
+                    "Timetable database is version {version}, rebuilding as {SCHEMA_VERSION}"
+                );
+            }
+            recreate(&tx)?;
         }
-        for table in TABLES {
-            tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
-        }
-        tx.execute_batch(SCHEMA)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
 
-/// The version of the database at `path` when opening it would empty it: it
-/// is from a version that can't be migrated to this one, or from a newer
-/// app. `None` when it opens as it is, migrates, or doesn't exist yet. Only
-/// reads, so the user can be asked before the timetables are downloaded
-/// again.
-pub fn needs_rebuild(path: &Path) -> rusqlite::Result<Option<i32>> {
+/// Drops every table and creates the current schema, empty.
+fn recreate(tx: &Transaction) -> rusqlite::Result<()> {
+    for table in TABLES {
+        tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
+    }
+    tx.execute_batch(SCHEMA)
+}
+
+/// What opening a database of an older or newer version means for the user.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Upgrade {
+    /// It opens as it is, migrates keeping all its data, or is new.
+    Silent,
+    /// It migrates, but leaves data blank until the next download. The user
+    /// can download the timetables again now or later.
+    Blank { version: i32 },
+    /// It has to be emptied and the timetables downloaded again.
+    Rebuild { version: i32 },
+}
+
+/// What opening a database at `version` with `migrations` (one [`Step`] per
+/// version after the first) means for the user.
+fn upgrade_for(version: i32, migrations: &[Step]) -> Upgrade {
+    let current = migrations.len() as i32 + 1;
+    if version == 0 || version == current {
+        return Upgrade::Silent;
+    }
+    if version < 0 || version > current {
+        return Upgrade::Rebuild { version };
+    }
+    let steps = &migrations[version as usize - 1..];
+    if steps.iter().any(|step| matches!(step, Step::Rebuild)) {
+        Upgrade::Rebuild { version }
+    } else if steps.iter().any(|step| matches!(step, Step::Blank(_))) {
+        Upgrade::Blank { version }
+    } else {
+        Upgrade::Silent
+    }
+}
+
+/// What opening the database at `path` would mean for the user, see
+/// [`Upgrade`]. Only reads, so the user can be asked before anything
+/// changes.
+pub fn upgrade(path: &Path) -> rusqlite::Result<Upgrade> {
     if !path.exists() {
-        return Ok(None);
+        return Ok(Upgrade::Silent);
     }
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let rebuilds = version != 0 && version != SCHEMA_VERSION && migrations_from(version).is_none();
-    Ok(rebuilds.then_some(version))
+    Ok(upgrade_for(version, &MIGRATIONS))
 }
 
-/// The steps that take a database at `version` to [`SCHEMA_VERSION`], or
-/// `None` if one of them can't keep the data, or `version` is new (0) or
-/// newer than this app's.
-fn migrations_from(version: i32) -> Option<Vec<Migration>> {
-    if !(1..SCHEMA_VERSION).contains(&version) {
-        return None;
-    }
-    MIGRATIONS[version as usize - 1..].iter().copied().collect()
+/// Empties the database at `path` into the current schema, so the next
+/// refresh downloads both feeds: for a user who chose to download the
+/// timetables again.
+pub fn rebuild(path: &Path) -> rusqlite::Result<()> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    recreate(&tx)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()
 }
 
 /// When `feed` was last imported, or `None` if it never was.
@@ -1131,39 +1194,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn every_old_version_has_a_step_or_is_rebuilt() {
-        assert_eq!(MIGRATIONS.len(), SCHEMA_VERSION as usize - 1);
-        assert!(migrations_from(0).is_none());
-        assert!(migrations_from(SCHEMA_VERSION).is_none());
-        assert!(migrations_from(SCHEMA_VERSION + 1).is_none());
-        assert_eq!(migrations_from(1).unwrap().len(), MIGRATIONS.len());
+    fn nothing(_: &Transaction) -> rusqlite::Result<()> {
+        Ok(())
     }
 
     #[test]
-    fn only_a_database_that_would_be_emptied_needs_a_rebuild() {
-        let dir = std::env::temp_dir().join(format!("tasku_db_rebuild_{}", std::process::id()));
+    fn every_old_version_has_a_step() {
+        assert_eq!(MIGRATIONS.len(), SCHEMA_VERSION as usize - 1);
+    }
+
+    #[test]
+    fn the_steps_from_a_version_decide_what_the_user_is_asked() {
+        // Versions 2, 3 and 4 after 1: kept, left blank, kept.
+        let steps = [
+            Step::Keep(nothing),
+            Step::Blank(nothing),
+            Step::Keep(nothing),
+        ];
+        assert_eq!(upgrade_for(0, &steps), Upgrade::Silent, "new");
+        assert_eq!(upgrade_for(4, &steps), Upgrade::Silent, "current");
+        assert_eq!(upgrade_for(3, &steps), Upgrade::Silent, "only kept data");
+        assert_eq!(upgrade_for(2, &steps), Upgrade::Blank { version: 2 });
+        assert_eq!(upgrade_for(1, &steps), Upgrade::Blank { version: 1 });
+        assert_eq!(
+            upgrade_for(5, &steps),
+            Upgrade::Rebuild { version: 5 },
+            "newer"
+        );
+
+        // A rebuild on the way wins over a blank.
+        let steps = [Step::Blank(nothing), Step::Rebuild, Step::Keep(nothing)];
+        assert_eq!(upgrade_for(1, &steps), Upgrade::Rebuild { version: 1 });
+        assert_eq!(upgrade_for(2, &steps), Upgrade::Rebuild { version: 2 });
+        assert_eq!(upgrade_for(3, &steps), Upgrade::Silent);
+    }
+
+    #[test]
+    fn rebuilding_empties_the_database_into_the_current_schema() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_empty_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("timetables.sqlite");
-        let set_version = |version: i32| {
-            Connection::open(&file)
-                .unwrap()
-                .pragma_update(None, "user_version", version)
-                .unwrap()
-        };
+        {
+            let mut conn = open(&file).unwrap();
+            replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
 
-        assert_eq!(needs_rebuild(&file).unwrap(), None, "no file yet");
-        drop(open(&file).unwrap());
-        assert_eq!(needs_rebuild(&file).unwrap(), None, "current");
-        set_version(1);
-        assert_eq!(needs_rebuild(&file).unwrap(), None, "migrates");
-        set_version(SCHEMA_VERSION + 1);
-        assert_eq!(
-            needs_rebuild(&file).unwrap(),
-            Some(SCHEMA_VERSION + 1),
-            "newer"
-        );
+        rebuild(&file).unwrap();
+
+        let conn = open(&file).unwrap();
+        assert_eq!(cached_at(&conn, Feed::Stops).unwrap(), None);
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
