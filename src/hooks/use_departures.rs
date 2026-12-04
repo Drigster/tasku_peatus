@@ -122,6 +122,7 @@ mod tests {
             stop_id: id.to_string(),
             siri_id: siri_id.to_string(),
             name: String::new(),
+            sister_id: None,
             distance: None,
         }
     }

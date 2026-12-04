@@ -224,6 +224,7 @@ mod tests {
             stop_id: id.to_string(),
             siri_id: String::new(),
             name: name.to_string(),
+            sister_id: None,
             routes: Vec::new(),
         };
         let index = SearchIndex::new(vec![

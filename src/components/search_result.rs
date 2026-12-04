@@ -77,6 +77,7 @@ impl Component for SearchResult {
             stop_id: self.stop.stop_id.clone(),
             siri_id: self.stop.siri_id.clone(),
             name: self.stop.name.clone(),
+            sister_id: self.stop.sister_id.clone(),
             distance: None,
         };
         let name = self.stop.name.clone();

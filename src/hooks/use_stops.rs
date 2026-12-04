@@ -96,10 +96,18 @@ fn look_up(
     clock: ServiceClock,
     loaded: &HashSet<String>,
 ) -> rusqlite::Result<Lookup> {
-    let nearby = match location {
+    let mut nearby = match location {
         Some((lat, lon)) => db::stops_near(conn, lat, lon, STOPS_RADIUS_METERS)?,
         None => Vec::new(),
     };
+    // With only one stop in range, its sister across the road is shown too,
+    // out of range or not, so both directions are there. It is the farther
+    // of the two, so it goes last.
+    if let [stop] = nearby.as_slice()
+        && let Some(sister) = stop.sister_id.clone()
+    {
+        nearby.extend(db::stops_by_id(conn, &[sister], location)?);
+    }
     let favourite_stops = db::stops_by_id(conn, favourites, location)?;
     let opened_stops = db::stops_by_id(conn, opened, location)?;
     let mut new_timetables: Vec<(String, Vec<TimetableEntry>)> = Vec::new();
@@ -517,6 +525,45 @@ mod tests {
 
     fn ids(stops: &[StopRadius]) -> Vec<&str> {
         stops.iter().map(|stop| stop.stop_id.as_str()).collect()
+    }
+
+    /// 120 m south of Viru 10001-1, and 164 m from its sister 10001-2.
+    const SOUTH_OF_VIRU: (f64, f64) = (CENTER.0 - 120.0 / 111_000.0, CENTER.1);
+
+    #[test]
+    fn a_lone_stop_in_range_comes_with_its_sister() {
+        let conn = test_fixtures::db();
+        let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
+        assert_eq!(
+            ids(
+                &db::stops_near(&conn, SOUTH_OF_VIRU.0, SOUTH_OF_VIRU.1, STOPS_RADIUS_METERS)
+                    .unwrap()
+            ),
+            ["10001-1"]
+        );
+
+        let lookup = look_up(&conn, Some(SOUTH_OF_VIRU), &[], &[], clock, &HashSet::new()).unwrap();
+
+        assert_eq!(ids(&lookup.nearby), ["10001-1", "10001-2"]);
+        assert!(lookup.nearby[1].distance.unwrap() > STOPS_RADIUS_METERS as u64);
+        let loaded: Vec<&str> = lookup
+            .new_timetables
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(loaded, ["10001-1", "10001-2"]);
+    }
+
+    #[test]
+    fn two_stops_in_range_bring_no_sisters() {
+        // Both Viru platforms are in range at the centre; Kaubamaja's
+        // 10002-1 has no sister, and nothing is added.
+        let conn = test_fixtures::db();
+        let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
+        let near = db::stops_near(&conn, CENTER.0, CENTER.1, STOPS_RADIUS_METERS).unwrap();
+        let lookup = look_up(&conn, Some(CENTER), &[], &[], clock, &HashSet::new()).unwrap();
+        assert!(near.len() > 1);
+        assert_eq!(ids(&lookup.nearby), ids(&near));
     }
 
     #[test]
