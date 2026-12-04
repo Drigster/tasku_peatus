@@ -5,6 +5,7 @@ use crate::utils::transit::{db::TimetableEntry, parsers::stops::StopRadius};
 pub mod cache;
 pub mod db;
 pub mod parsers;
+pub mod sisters;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TransitData {

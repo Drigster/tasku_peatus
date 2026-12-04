@@ -22,15 +22,18 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::utils::{
     preferences::app_cache_dir,
-    transit::parsers::{
-        routes::{DEPOT_DESTINATION_KEY, RouteType},
-        stops::StopRadius,
+    transit::{
+        parsers::{
+            routes::{DEPOT_DESTINATION_KEY, RouteType},
+            stops::StopRadius,
+        },
+        sisters,
     },
 };
 
 /// Bump on any change to [`SCHEMA`]. A database with another version is
 /// emptied and rebuilt, and the next start downloads both feeds again.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -45,6 +48,10 @@ CREATE TABLE stops (
     lon REAL NOT NULL
 );
 CREATE INDEX stops_lat_lon ON stops(lat, lon);
+CREATE TABLE stop_sisters (
+    stop_id TEXT PRIMARY KEY,
+    sister_id TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE variants (
     id INTEGER PRIMARY KEY,
     transport TEXT NOT NULL,
@@ -85,9 +92,10 @@ CREATE TABLE stop_times (
 ";
 
 /// Every table [`SCHEMA`] creates, and any a previous version did.
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 8] = [
     "meta",
     "stops",
+    "stop_sisters",
     "variants",
     "variant_stops",
     "special_days",
@@ -246,6 +254,8 @@ pub fn replace_feed(
         tx.execute(&format!("DELETE FROM {table}"), [])?;
     }
     fill(&tx)?;
+    // Worked out from both feeds, so again after either.
+    sisters::refresh_sisters(&tx)?;
     tx.execute(
         "INSERT OR REPLACE INTO meta (feed, cached_at) VALUES (?1, ?2)",
         params![feed.name(), Utc::now().timestamp()],
@@ -270,7 +280,8 @@ pub fn stops_near(
     // retired ones; about two thirds appear in no route, so they'd only show
     // "No departures".
     let mut statement = conn.prepare_cached(
-        "SELECT id, siri_id, name, lat, lon FROM stops
+        "SELECT id, siri_id, name, lat, lon, ss.sister_id FROM stops
+         LEFT JOIN stop_sisters ss ON ss.stop_id = stops.id
          WHERE lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
            AND trim(id) != ''
            AND EXISTS (SELECT 1 FROM variant_stops WHERE variant_stops.stop_id = stops.id)",
@@ -289,13 +300,14 @@ pub fn stops_near(
                 row.get::<_, String>(2)?,
                 row.get::<_, f64>(3)?,
                 row.get::<_, f64>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         },
     )?;
 
     let mut stops = Vec::new();
     for row in rows {
-        let (stop_id, siri_id, name, stop_lat, stop_lon) = row?;
+        let (stop_id, siri_id, name, stop_lat, stop_lon, sister_id) = row?;
         let distance = Haversine.distance(center, Point::new(stop_lon, stop_lat));
         if distance > radius_meters {
             continue;
@@ -304,6 +316,7 @@ pub fn stops_near(
             stop_id,
             siri_id,
             name,
+            sister_id,
             distance: Some(distance as u64),
         });
     }
@@ -317,6 +330,8 @@ pub struct SearchStop {
     pub stop_id: String,
     pub siri_id: String,
     pub name: String,
+    /// The stop across the road, see [`sisters`].
+    pub sister_id: Option<String>,
     /// Trams first, then trolleybuses, buses and the rest; by number within
     /// each.
     pub routes: Vec<RouteType>,
@@ -325,8 +340,9 @@ pub struct SearchStop {
 /// Every stop that a route serves, by name and id, for search. Blocking.
 pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
     let mut statement = conn.prepare_cached(
-        "SELECT s.id, s.siri_id, s.name, v.transport, v.route_num
+        "SELECT s.id, s.siri_id, s.name, v.transport, v.route_num, ss.sister_id
          FROM stops s
+         LEFT JOIN stop_sisters ss ON ss.stop_id = s.id
          JOIN variant_stops vs ON vs.stop_id = s.id
          JOIN variants v ON v.id = vs.variant_id
          WHERE trim(s.id) != ''
@@ -340,6 +356,7 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
         ))
     })?;
     let mut stops: Vec<SearchStop> = Vec::new();
@@ -355,7 +372,7 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
         stop.routes = routes.drain(..).map(RouteType::from).collect();
     };
     for row in rows {
-        let (stop_id, siri_id, name, transport, route_num) = row?;
+        let (stop_id, siri_id, name, transport, route_num, sister_id) = row?;
         if stops.last().is_none_or(|stop| stop.stop_id != stop_id) {
             if let Some(stop) = stops.last_mut() {
                 finish(stop, &mut routes);
@@ -364,6 +381,7 @@ pub fn search_stops(conn: &Connection) -> rusqlite::Result<Vec<SearchStop>> {
                 stop_id,
                 siri_id,
                 name,
+                sister_id,
                 routes: Vec::new(),
             });
         }
@@ -393,8 +411,11 @@ pub fn stops_by_id(
     ids: &[String],
     location: Option<(f64, f64)>,
 ) -> rusqlite::Result<Vec<StopRadius>> {
-    let mut statement =
-        conn.prepare_cached("SELECT siri_id, name, lat, lon FROM stops WHERE id = ?1")?;
+    let mut statement = conn.prepare_cached(
+        "SELECT siri_id, name, lat, lon, ss.sister_id FROM stops
+             LEFT JOIN stop_sisters ss ON ss.stop_id = stops.id
+             WHERE id = ?1",
+    )?;
     let mut stops = Vec::new();
     for id in ids {
         let found = statement
@@ -404,10 +425,11 @@ pub fn stops_by_id(
                     row.get::<_, String>(1)?,
                     row.get::<_, f64>(2)?,
                     row.get::<_, f64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .optional()?;
-        let Some((siri_id, name, lat, lon)) = found else {
+        let Some((siri_id, name, lat, lon, sister_id)) = found else {
             continue;
         };
         let distance = location.map(|(user_lat, user_lon)| {
@@ -417,6 +439,7 @@ pub fn stops_by_id(
             stop_id: id.clone(),
             siri_id,
             name,
+            sister_id,
             distance,
         });
     }

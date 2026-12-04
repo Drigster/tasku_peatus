@@ -28,6 +28,9 @@ pub struct StopRadius {
     pub stop_id: String,
     pub siri_id: String,
     pub name: String,
+    /// The stop across the road, where the same routes run the other way,
+    /// when there is exactly one. See [`crate::utils::transit::sisters`].
+    pub sister_id: Option<String>,
     /// Metres from the user, when their location is known.
     pub distance: Option<u64>,
 }
