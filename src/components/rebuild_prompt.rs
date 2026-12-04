@@ -76,7 +76,7 @@ impl Component for RebuildPrompt {
     }
 }
 
-fn prompt_button(
+pub(crate) fn prompt_button(
     text: &'static str,
     background: Option<Color>,
     on_press: impl Fn() + 'static,

@@ -8,3 +8,4 @@ pub mod preferences;
 pub mod search;
 pub mod text_utils;
 pub mod transit;
+pub mod update;

@@ -126,6 +126,20 @@ pub fn get_files_dir_android() -> Result<PathBuf, Box<dyn std::error::Error>> {
     })
 }
 
+pub fn open_url_android(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(env, context, "dev.drigster.taskupeatus.AndroidUiHelper")?;
+        let url = env.new_string(url)?;
+        env.call_static_method(
+            &class,
+            jni_str!("openUrl"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
+            &[JValue::Object(context), JValue::Object(&url)],
+        )?;
+        Ok(())
+    })
+}
+
 pub fn get_bar_sizes() -> Result<(f32, f32, f32, f32), Box<dyn std::error::Error>> {
     with_android_env(|env, context| {
         let class = load_app_class(env, context, "dev.drigster.taskupeatus.AndroidUiHelper")?;

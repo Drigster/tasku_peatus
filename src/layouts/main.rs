@@ -4,7 +4,10 @@ use freya::{
     router::{Outlet, RouterContext},
 };
 
-use crate::{app::Route, components::RebuildPrompt};
+use crate::{
+    app::Route,
+    components::{RebuildPrompt, UpdatePrompt},
+};
 
 #[derive(PartialEq)]
 pub struct AppLayout;
@@ -99,6 +102,7 @@ impl Component for AppLayout {
                     )),
             )
             .child(RebuildPrompt)
+            .child(UpdatePrompt)
             .child(
                 rect()
                     .width(Size::Fill)
@@ -145,7 +149,7 @@ impl Component for AppLayout {
     }
 }
 
-const BOTTOM_BAR_HEIGHT: f32 = 56.0;
+pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 56.0;
 
 /// Alpha of an inactive tab's icon and label.
 const INACTIVE_TAB_ALPHA: u8 = 150;
