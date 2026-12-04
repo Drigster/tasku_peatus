@@ -3,9 +3,13 @@
 Upcoming public transport departures from the stops around you in Tallinn, built with
 [Freya](https://freyaui.dev). Runs on desktop Linux, Android and Sailfish OS.
 
-| Nearby | Favourites | Search |
-|---|---|---|
-| ![Nearby stops and their next departures](docs/screenshots/nearby.png) | ![Favourite stops](docs/screenshots/favourites.png) | ![Searching for a stop](docs/screenshots/search.png) |
+<p align="center">
+  <img src="docs/screenshots/nearby.png" width="260" alt="Nearby stops and their next departures">
+  <img src="docs/screenshots/favourites.png" width="260" alt="Favourite stops">
+  <img src="docs/screenshots/search.png" width="260" alt="Searching for a stop">
+</p>
+
+**[Download the latest release](https://github.com/Drigster/tasku_peatus/releases)**
 
 *Desktop build at the fixed test position in central Tallinn (see Platforms below).*
 
