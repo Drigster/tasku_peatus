@@ -111,6 +111,11 @@ pub struct Data {
     /// `None` once they load.
     pub timetable_error: Option<String>,
 
+    /// Set while the saved timetables can't be updated to this version of the
+    /// app and the user is asked to download them again. Sending on it is the
+    /// user agreeing.
+    pub timetable_rebuild: Option<futures_channel::mpsc::UnboundedSender<()>>,
+
     /// Epoch seconds, republished once per second by `use_ticker`. Countdowns
     /// derive their remaining time from this rather than each keeping a timer.
     pub now: i64,

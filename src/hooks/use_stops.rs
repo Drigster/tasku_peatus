@@ -14,6 +14,7 @@ use freya::{
     radio::{Radio, RadioSliceMut},
 };
 use rusqlite::Connection;
+use smol::stream::StreamExt;
 
 use crate::{
     components::ServiceClock,
@@ -278,6 +279,8 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
         &mut s.transit_data.depot_destinations
     });
     let mut timetable_error = radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_error);
+    let mut timetable_rebuild =
+        radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_rebuild);
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
@@ -290,6 +293,27 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
                 ms_since_start()
             );
             let db_path = db::path();
+
+            // Saved timetables that can't be migrated would be deleted and
+            // downloaded again, so the user is asked first.
+            let rebuild_from = blocking::unblock({
+                let db_path = db_path.clone();
+                move || db::needs_rebuild(&db_path)
+            })
+            .await;
+            if let Ok(Some(version)) = rebuild_from {
+                log::warn!(
+                    "Timetable database is version {version}, which can't be migrated to {}; \
+                     asking before downloading the timetables again",
+                    db::SCHEMA_VERSION
+                );
+                let (agree, mut agreed) = futures_channel::mpsc::unbounded();
+                *timetable_rebuild.write() = Some(agree);
+                agreed.next().await;
+                *timetable_rebuild.write() = None;
+                log::info!("The user agreed to download the timetables again");
+            }
+
             // Not waited for: nothing depends on it.
             blocking::unblock(|| {
                 for name in OLD_CACHE_FILES {

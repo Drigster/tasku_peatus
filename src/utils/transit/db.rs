@@ -31,9 +31,31 @@ use crate::utils::{
     },
 };
 
-/// Bump on any change to [`SCHEMA`]. A database with another version is
-/// emptied and rebuilt, and the next start downloads both feeds again.
+/// Bump on any change to [`SCHEMA`], and add a step to [`MIGRATIONS`] for
+/// it. An older database is migrated when every step from its version has a
+/// migration; otherwise, or when it is newer, it is emptied and rebuilt, and
+/// the next start downloads both feeds again.
 pub const SCHEMA_VERSION: i32 = 2;
+
+/// Changes a database from one schema version to the next, in the
+/// transaction that checks the version.
+type Migration = fn(&Transaction) -> rusqlite::Result<()>;
+
+/// One step per schema version after the first: entry `i` takes a database
+/// from version `i + 1` to `i + 2`. `None` for a change that can't keep the
+/// data, so a database from before it is rebuilt.
+const MIGRATIONS: [Option<Migration>; SCHEMA_VERSION as usize - 1] = [Some(add_stop_sisters)];
+
+/// Version 2: stop sisters, worked out from the data already there.
+fn add_stop_sisters(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE stop_sisters (
+             stop_id TEXT PRIMARY KEY,
+             sister_id TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    sisters::refresh_sisters(tx)
+}
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -217,7 +239,15 @@ fn ensure_schema(conn: &mut Connection) -> rusqlite::Result<()> {
     // try to create the tables.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
+    if version == SCHEMA_VERSION {
+        return tx.commit();
+    }
+    if let Some(steps) = migrations_from(version) {
+        log::info!("Timetable database is version {version}, migrating to {SCHEMA_VERSION}");
+        for step in steps {
+            step(&tx)?;
+        }
+    } else {
         if version != 0 {
             log::info!("Timetable database is version {version}, rebuilding as {SCHEMA_VERSION}");
         }
@@ -225,9 +255,37 @@ fn ensure_schema(conn: &mut Connection) -> rusqlite::Result<()> {
             tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
         }
         tx.execute_batch(SCHEMA)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
+}
+
+/// The version of the database at `path` when opening it would empty it: it
+/// is from a version that can't be migrated to this one, or from a newer
+/// app. `None` when it opens as it is, migrates, or doesn't exist yet. Only
+/// reads, so the user can be asked before the timetables are downloaded
+/// again.
+pub fn needs_rebuild(path: &Path) -> rusqlite::Result<Option<i32>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let rebuilds = version != 0 && version != SCHEMA_VERSION && migrations_from(version).is_none();
+    Ok(rebuilds.then_some(version))
+}
+
+/// The steps that take a database at `version` to [`SCHEMA_VERSION`], or
+/// `None` if one of them can't keep the data, or `version` is new (0) or
+/// newer than this app's.
+fn migrations_from(version: i32) -> Option<Vec<Migration>> {
+    if !(1..SCHEMA_VERSION).contains(&version) {
+        return None;
+    }
+    MIGRATIONS[version as usize - 1..].iter().copied().collect()
 }
 
 /// When `feed` was last imported, or `None` if it never was.
@@ -1026,6 +1084,86 @@ mod tests {
         replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
         let reader = open_reader(&file).unwrap();
         assert!(cached_at(&reader, Feed::Stops).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_1_database_is_migrated_keeping_its_data() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_migrate_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+
+        // Version 1 was version 2 without stop_sisters.
+        let imported_at = {
+            let mut conn = open(&file).unwrap();
+            crate::utils::transit::parsers::stops::import_stops(
+                &mut conn,
+                include_str!("../../../testdata/stops.txt").to_string(),
+            )
+            .unwrap();
+            crate::utils::transit::parsers::routes::import_routes(
+                &mut conn,
+                include_str!("../../../testdata/routes.txt").to_string(),
+            )
+            .unwrap();
+            conn.execute_batch("DROP TABLE stop_sisters").unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            cached_at(&conn, Feed::Routes).unwrap()
+        };
+        assert!(imported_at.is_some());
+
+        let conn = open(&file).unwrap();
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // Nothing to download again: the feeds and their dates are kept.
+        assert_eq!(cached_at(&conn, Feed::Routes).unwrap(), imported_at);
+        assert!(
+            !stop_timetable(&conn, "10001-1", WEDNESDAY, 3)
+                .unwrap()
+                .is_empty()
+        );
+        // And the new table is filled from them.
+        let viru = stops_by_id(&conn, &["10001-1".to_string()], None).unwrap();
+        assert_eq!(viru[0].sister_id.as_deref(), Some("10001-2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_old_version_has_a_step_or_is_rebuilt() {
+        assert_eq!(MIGRATIONS.len(), SCHEMA_VERSION as usize - 1);
+        assert!(migrations_from(0).is_none());
+        assert!(migrations_from(SCHEMA_VERSION).is_none());
+        assert!(migrations_from(SCHEMA_VERSION + 1).is_none());
+        assert_eq!(migrations_from(1).unwrap().len(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn only_a_database_that_would_be_emptied_needs_a_rebuild() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_rebuild_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+        let set_version = |version: i32| {
+            Connection::open(&file)
+                .unwrap()
+                .pragma_update(None, "user_version", version)
+                .unwrap()
+        };
+
+        assert_eq!(needs_rebuild(&file).unwrap(), None, "no file yet");
+        drop(open(&file).unwrap());
+        assert_eq!(needs_rebuild(&file).unwrap(), None, "current");
+        set_version(1);
+        assert_eq!(needs_rebuild(&file).unwrap(), None, "migrates");
+        set_version(SCHEMA_VERSION + 1);
+        assert_eq!(
+            needs_rebuild(&file).unwrap(),
+            Some(SCHEMA_VERSION + 1),
+            "newer"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
