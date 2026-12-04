@@ -6,6 +6,28 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Added
+
+- **Stop sisters:** a stop across the road that serves the opposite direction is shown
+  with its stop, so you can catch a bus going the other way. A lone nearby stop shows its
+  sister too.
+- **Database migrations:** when a new version changes the timetable database, it is
+  migrated in place. If that isn't possible, or data is missing, the app asks before it
+  rebuilds the data, and you can download it now or later.
+- **Screenshots and a user guide** in the README.
+
+### Changed
+
+- **Depot-only lines** appear one hour before they leave, not all day. Lines that also run
+  normal trips keep their depot runs. Search no longer lists depot-only lines as route badges.
+
+### Fixed
+
+- **Android:** the Cargo version is read robustly when building.
+- **After midnight:** departure rows are tidied around midnight.
+
 ## [0.6.0] - 2026-12-04
 
 ### Added
