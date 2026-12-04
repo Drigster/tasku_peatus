@@ -4,7 +4,7 @@ use freya::{
     router::{Outlet, RouterContext},
 };
 
-use crate::app::Route;
+use crate::{app::Route, components::RebuildPrompt};
 
 #[derive(PartialEq)]
 pub struct AppLayout;
@@ -98,6 +98,7 @@ impl Component for AppLayout {
                         || RouterContext::get().push(Route::Logs),
                     )),
             )
+            .child(RebuildPrompt)
             .child(
                 rect()
                     .width(Size::Fill)

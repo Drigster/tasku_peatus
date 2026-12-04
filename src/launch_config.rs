@@ -90,6 +90,23 @@ pub enum AppState {
     LocationError(String),
 }
 
+/// Asks the user to download the timetables again; see
+/// [`crate::utils::transit::db::Upgrade`].
+#[derive(Clone)]
+pub struct RebuildRequest {
+    /// Whether the saved timetables can be kept for now, with some data left
+    /// blank until the next download.
+    pub can_wait: bool,
+    /// Where the user's answer goes.
+    pub answer: futures_channel::mpsc::UnboundedSender<RebuildAnswer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RebuildAnswer {
+    DownloadNow,
+    Later,
+}
+
 #[derive(Default, Clone)]
 pub struct Data {
     pub transit_data: TransitData,
@@ -110,6 +127,10 @@ pub struct Data {
     /// Why the timetables could not be loaded, while they are being retried.
     /// `None` once they load.
     pub timetable_error: Option<String>,
+
+    /// Set while the user is asked to download the timetables again, because
+    /// the saved ones can't be fully updated to this version of the app.
+    pub timetable_rebuild: Option<RebuildRequest>,
 
     /// Epoch seconds, republished once per second by `use_ticker`. Countdowns
     /// derive their remaining time from this rather than each keeping a timer.
