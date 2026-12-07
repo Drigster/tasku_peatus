@@ -6,7 +6,7 @@ use freya::{
 
 use crate::{
     app::Route,
-    components::{RebuildPrompt, UpdatePrompt},
+    components::{OfflinePrompt, RebuildPrompt, UpdatePrompt},
 };
 
 #[derive(PartialEq)]
@@ -104,6 +104,7 @@ impl Component for AppLayout {
             )
             .child(RebuildPrompt)
             .child(UpdatePrompt)
+            .child(OfflinePrompt)
             .child(
                 rect()
                     .width(Size::Fill)

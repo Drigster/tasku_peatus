@@ -2,10 +2,12 @@ use freya::{
     animation::{AnimNum, Ease, OnCreation, use_animation},
     icons::lucide,
     prelude::*,
+    radio::use_radio,
 };
 
 use crate::{
     components::{Loader, card_shadow, prompt_button, route_badge},
+    launch_config::DataChannel,
     utils::{
         self,
         notices::{self, Inline, Loaded, Notice, NoticeKind},
@@ -40,9 +42,12 @@ pub struct Notices;
 impl Component for Notices {
     fn render(&self) -> impl IntoElement {
         let feed = use_state(|| Feed::Loading);
+        let radio = use_radio(DataChannel::NoUpdate);
+        let offline = radio.slice_mut(DataChannel::OfflineUpdate, |s| &mut s.offline);
 
         let load = move || {
             let mut feed = feed;
+            let mut offline = offline.clone();
             feed.set(Feed::Loading);
             spawn(async move {
                 match blocking::unblock(notices::load).await {
@@ -56,16 +61,18 @@ impl Component for Notices {
                                 ""
                             }
                         );
+                        offline.set_if_modified(loaded.saved_at.is_some());
                         feed.set(Feed::Loaded(loaded));
                     }
                     Err(e) => {
                         log::warn!("Could not load notices: {e}");
+                        offline.set_if_modified(true);
                         feed.set(Feed::Failed(e));
                     }
                 }
             });
         };
-        use_hook(load);
+        use_hook(load.clone());
 
         let content = match &*feed.read() {
             Feed::Loading => centred(Loader.into_element()),

@@ -14,3 +14,5 @@ mod rebuild_prompt;
 pub use rebuild_prompt::*;
 mod update_prompt;
 pub use update_prompt::*;
+mod offline_prompt;
+pub use offline_prompt::*;
