@@ -42,6 +42,7 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
     let mut fetched_at = radio.slice_mut(DataChannel::DeparturesUpdate, |s| {
         &mut s.departures_fetched_at
     });
+    let mut offline = radio.slice_mut(DataChannel::OfflineUpdate, |s| &mut s.offline);
 
     use_hook(|| {
         spawn(async move {
@@ -85,9 +86,11 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
                             started.elapsed().as_millis(),
                             stops_departures.1
                         );
+                        offline.set_if_modified(false);
                         stops_departures
                     }
                     Err(e) => {
+                        offline.set_if_modified(true);
                         log::error!(
                             "Error getting departures for {stop_count} stops after {} ms: {e}",
                             started.elapsed().as_millis()

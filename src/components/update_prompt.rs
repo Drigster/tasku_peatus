@@ -6,7 +6,8 @@ use crate::{
     utils::update::{self, Release},
 };
 
-const FLOATING_LAYER: i16 = 64;
+/// Above the cards and their shadows, for the prompts over the page.
+pub(crate) const FLOATING_LAYER: i16 = 64;
 
 /// Offers the newer release found on GitHub at startup. Dismissing it hides
 /// it until the next launch.

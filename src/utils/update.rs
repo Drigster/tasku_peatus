@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use freya::prelude::Platform;
 use serde::Deserialize;
 
 const LATEST_RELEASE_URL: &str =
@@ -42,14 +41,7 @@ pub fn latest_release() -> Result<Option<Release>, String> {
 
 /// Opens the release page in the browser.
 pub fn open_release_page(url: &str) {
-    #[cfg(target_os = "android")]
-    {
-        if let Err(e) = crate::utils::jni_utils::open_url_android(url) {
-            log::error!("Could not open {url}: {e}");
-        }
-    }
-    #[cfg(not(target_os = "android"))]
-    Platform::get().open_url(url);
+    super::open_url(url);
 }
 
 /// The release in a GitHub `releases/latest` response, if it is newer than

@@ -5,12 +5,12 @@ use freya::{
 };
 
 use crate::{
-    hooks::{use_departures, use_location, use_stops, use_ticker},
+    hooks::{use_departures, use_location, use_notices, use_stops, use_ticker},
     launch_config::{Data, DataChannel},
 };
 use crate::{
     layouts::AppLayout,
-    pages::{Favourites, Logs, Search, Timetable},
+    pages::{Favourites, Logs, Notices, Search, Timetable},
 };
 
 fn custom_theme() -> Theme {
@@ -34,6 +34,7 @@ pub fn app() -> impl IntoElement {
     use_location(&radio);
     use_departures(&radio);
     use_ticker(&radio);
+    use_notices(&radio);
 
     Router::<Route>::new(|| RouterConfig::default().with_initial_path(Route::Timetable))
 }
@@ -48,6 +49,8 @@ pub enum Route {
         Favourites,
         #[route("/search")]
         Search,
+        #[route("/notices")]
+        Notices,
         #[route("/logs")]
         Logs,
 }

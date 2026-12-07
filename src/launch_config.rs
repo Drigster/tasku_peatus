@@ -139,6 +139,14 @@ pub struct Data {
     /// can tell how much of its `until` has already elapsed.
     pub departures_fetched_at: i64,
 
+    /// Set when the last download failed, live departures or announcements,
+    /// and cleared by the next one that works.
+    pub offline: bool,
+
+    /// The notices last loaded, for the unread count on the Notices tab.
+    /// `None` until they first load.
+    pub notices: Option<Vec<crate::utils::notices::Notice>>,
+
     pub state_tx: Option<futures_channel::mpsc::UnboundedSender<ChannelSend>>,
 }
 
@@ -159,6 +167,8 @@ pub enum DataChannel {
     TimetablesUpdate,
     StateUpdate,
     TickUpdate,
+    OfflineUpdate,
+    NoticesUpdate,
 }
 
 impl RadioChannel<Data> for DataChannel {}

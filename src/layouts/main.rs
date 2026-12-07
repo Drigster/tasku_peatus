@@ -1,12 +1,16 @@
 use freya::{
     icons::lucide,
     prelude::*,
+    radio::use_radio,
     router::{Outlet, RouterContext},
 };
 
 use crate::{
     app::Route,
-    components::{RebuildPrompt, UpdatePrompt},
+    components::{OfflinePrompt, RebuildPrompt, UpdatePrompt},
+    launch_config::DataChannel,
+    pages::DISRUPTION_COLOR,
+    utils::notices::Notice,
 };
 
 #[derive(PartialEq)]
@@ -38,12 +42,23 @@ impl Component for AppLayout {
         let scale_factor: State<f32> = use_state(|| 2.625);
         let scale = *scale_factor.read();
 
+        let radio = use_radio(DataChannel::NoticesUpdate);
+        let (disruption, unread) = {
+            let data = radio.read();
+            let notices = data.notices.as_deref().unwrap_or_default();
+            (
+                notices.iter().any(Notice::is_current_disruption),
+                notices.iter().filter(|notice| !notice.read).count(),
+            )
+        };
+
         let route = RouterContext::get().current::<Route>();
         let on_logs = route == Route::Logs;
         let title = match route {
             Route::Timetable => "Timetable",
             Route::Favourites => "Favourites",
             Route::Search => "Search",
+            Route::Notices => "Announcements",
             Route::Logs => "Logs",
         };
 
@@ -103,6 +118,7 @@ impl Component for AppLayout {
             )
             .child(RebuildPrompt)
             .child(UpdatePrompt)
+            .child(OfflinePrompt)
             .child(
                 rect()
                     .width(Size::Fill)
@@ -110,7 +126,7 @@ impl Component for AppLayout {
                     .child(Outlet::<Route>::new()),
             )
             // The logs page is reached from the top bar and left with its
-            // back arrow; the tabs are for the two stop lists.
+            // back arrow; the tabs are for the stop lists and the notices.
             .maybe_child((!on_logs).then(|| {
                 rect()
                     .width(Size::Fill)
@@ -129,6 +145,8 @@ impl Component for AppLayout {
                         Route::Timetable,
                         &route,
                         title_color,
+                        0,
+                        None,
                     ))
                     .child(tab(
                         lucide::star(),
@@ -136,6 +154,8 @@ impl Component for AppLayout {
                         Route::Favourites,
                         &route,
                         title_color,
+                        0,
+                        None,
                     ))
                     .child(tab(
                         lucide::search(),
@@ -143,6 +163,23 @@ impl Component for AppLayout {
                         Route::Search,
                         &route,
                         title_color,
+                        0,
+                        None,
+                    ))
+                    // While a disruption is on, the bell becomes a red
+                    // warning triangle.
+                    .child(tab(
+                        if disruption {
+                            lucide::triangle_alert()
+                        } else {
+                            lucide::bell()
+                        },
+                        "Notices",
+                        Route::Notices,
+                        &route,
+                        title_color,
+                        unread,
+                        disruption.then_some(DISRUPTION_COLOR),
                     ))
                     .into_element()
             }))
@@ -156,13 +193,23 @@ const INACTIVE_TAB_ALPHA: u8 = 150;
 
 /// One tab of the bottom bar: switches to `target` in place, so the tabs
 /// don't stack up history.
-fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: Color) -> Element {
+fn tab(
+    icon: Bytes,
+    name: &'static str,
+    target: Route,
+    current: &Route,
+    color: Color,
+    badge: usize,
+    icon_color: Option<Color>,
+) -> Element {
     let active = *current == target;
     let color = if active {
         color
     } else {
         color.with_a(INACTIVE_TAB_ALPHA)
     };
+    let alert = icon_color.is_some();
+    let icon_color = icon_color.unwrap_or(color);
     rect()
         .width(Size::flex(1.0))
         .height(Size::Fill)
@@ -175,11 +222,19 @@ fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: C
             }
         })
         .child(
-            SvgViewer::new(icon)
-                .color(color)
-                .maybe(active, |icon| icon.stroke_width(2.5))
+            rect()
                 .width(Size::px(24.0))
-                .height(Size::px(24.0)),
+                .height(Size::px(24.0))
+                .child(
+                    SvgViewer::new(icon)
+                        .color(icon_color)
+                        .maybe(active, |icon| icon.stroke_width(2.5))
+                        // A warning icon is drawn bold, active or not.
+                        .maybe(alert, |icon| icon.stroke_width(2.5))
+                        .width(Size::Fill)
+                        .height(Size::Fill),
+                )
+                .maybe_child((badge > 0).then(|| count_badge(badge))),
         )
         .child(
             label()
@@ -191,6 +246,33 @@ fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: C
                 })
                 .color(color)
                 .text(name),
+        )
+        .into_element()
+}
+
+/// Colour of the unread count, the site's warning red.
+const BADGE_COLOR: Color = DISRUPTION_COLOR;
+
+/// A count over the top right corner of a tab's icon.
+fn count_badge(count: usize) -> Element {
+    rect()
+        .position(Position::new_absolute().top(-5.0).right(-9.0))
+        .min_width(Size::px(16.0))
+        .height(Size::px(16.0))
+        .padding((0.0, 4.0))
+        .center()
+        .corner_radius(8.0)
+        .background(BADGE_COLOR)
+        .child(
+            label()
+                .font_size(10.0)
+                .font_weight(FontWeight::BOLD)
+                .color(Color::WHITE)
+                .text(if count > 9 {
+                    "9+".to_string()
+                } else {
+                    count.to_string()
+                }),
         )
         .into_element()
 }

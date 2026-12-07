@@ -35,7 +35,7 @@ use crate::utils::{
 /// for it. An older database is migrated when no step from its version is a
 /// [`Step::Rebuild`]; otherwise, or when it is newer, it is emptied and
 /// rebuilt, and the next start downloads both feeds again.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// Changes a database from one schema version to the next, in the
 /// transaction that checks the version.
@@ -63,7 +63,11 @@ enum Step {
 
 /// One step per schema version after the first: entry `i` takes a database
 /// from version `i + 1` to `i + 2`.
-const MIGRATIONS: [Step; SCHEMA_VERSION as usize - 1] = [Step::Keep(add_stop_sisters)];
+const MIGRATIONS: [Step; SCHEMA_VERSION as usize - 1] = [
+    Step::Keep(add_stop_sisters),
+    Step::Keep(add_notice_feeds),
+    Step::Keep(move_notices_to_table),
+];
 
 /// Version 2: stop sisters, worked out from the data already there.
 fn add_stop_sisters(tx: &Transaction) -> rusqlite::Result<()> {
@@ -75,6 +79,120 @@ fn add_stop_sisters(tx: &Transaction) -> rusqlite::Result<()> {
     )?;
     sisters::refresh_sisters(tx)
 }
+
+/// Version 3: the last announcements and disruptions downloaded, empty until
+/// the Notices tab is next opened online.
+fn add_notice_feeds(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(NOTICE_FEEDS)
+}
+
+/// The notice feeds as downloaded, so the Notices tab works offline.
+const NOTICE_FEEDS: &str = "
+CREATE TABLE notice_feeds (
+    feed TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+";
+
+/// Version 4: each notice in a row of its own, kept after the site drops it
+/// and remembering whether it was read. The saved feeds become its first
+/// rows, so the offline copy stays.
+fn move_notices_to_table(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(NOTICES)?;
+    let saved: Vec<(String, String, i64)> = tx
+        .prepare("SELECT feed, body, fetched_at FROM notice_feeds")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (feed, body, fetched_at) in saved {
+        let Some(kind) = NoticeFeed::from_name(&feed) else {
+            continue;
+        };
+        let at = DateTime::from_timestamp(fetched_at, 0).unwrap_or_else(Utc::now);
+        match crate::utils::notices::feed_entries(&body, kind) {
+            Ok(entries) => upsert_listed(tx, &entries, at)?,
+            Err(e) => log::warn!("Could not move the saved {feed} feed: {e}"),
+        }
+    }
+    tx.execute_batch("DROP TABLE notice_feeds")
+}
+
+/// The notices, one row each. Not in [`TABLES`], so rebuilding the
+/// timetables keeps them and whether they were read.
+const NOTICES: &str = "
+CREATE TABLE IF NOT EXISTS notices (
+    key TEXT PRIMARY KEY,
+    -- Which feed it's from, as `NoticeFeed::name`.
+    feed TEXT NOT NULL,
+    -- The feed entry as downloaded, parsed again when shown.
+    raw TEXT NOT NULL,
+    -- Its place in the last download it was in.
+    feed_order INTEGER NOT NULL,
+    -- Whether the last download had it, and when one last did.
+    listed INTEGER NOT NULL,
+    last_listed INTEGER NOT NULL,
+    -- Downloads since then that didn't have it, counting at most one per
+    -- `MISS_GAP`, and when the last counted one was.
+    misses INTEGER NOT NULL DEFAULT 0,
+    last_miss INTEGER,
+    read INTEGER NOT NULL DEFAULT 0
+);
+";
+
+/// Which of the two notice feeds an entry is from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoticeFeed {
+    Interruptions,
+    Announcements,
+}
+
+impl NoticeFeed {
+    pub fn name(self) -> &'static str {
+        match self {
+            NoticeFeed::Interruptions => "interruptions",
+            NoticeFeed::Announcements => "announcements",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "interruptions" => Some(NoticeFeed::Interruptions),
+            "announcements" => Some(NoticeFeed::Announcements),
+            _ => None,
+        }
+    }
+}
+
+/// A notice entry of a download, to store.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoticeEntry {
+    pub key: String,
+    pub feed: NoticeFeed,
+    pub raw: String,
+}
+
+/// A stored notice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredNotice {
+    pub key: String,
+    pub feed: NoticeFeed,
+    pub raw: String,
+    pub feed_order: i64,
+    /// Whether the last download had it.
+    pub listed: bool,
+    pub last_listed: DateTime<Utc>,
+    pub read: bool,
+}
+
+/// How long a notice the site no longer lists is kept.
+const NOTICE_KEPT_FOR: chrono::TimeDelta = chrono::TimeDelta::days(7);
+/// Downloads without a notice it takes to delete it, on top of
+/// [`NOTICE_KEPT_FOR`]: one download can briefly come back empty, and a
+/// user who opens the app twice a month may have no other since.
+const MISSES_TO_DELETE: i64 = 2;
+/// Downloads closer together than this count as one miss, so a brief empty
+/// answer seen a few times in a row is still one.
+const MISS_GAP: chrono::TimeDelta = chrono::TimeDelta::hours(12);
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -133,7 +251,8 @@ CREATE TABLE stop_times (
 ";
 
 /// Every table [`SCHEMA`] creates, and any a previous version did.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 9] = [
+    "notice_feeds",
     "meta",
     "stops",
     "stop_sisters",
@@ -289,7 +408,8 @@ fn recreate(tx: &Transaction) -> rusqlite::Result<()> {
     for table in TABLES {
         tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
     }
-    tx.execute_batch(SCHEMA)
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(NOTICES)
 }
 
 /// What opening a database of an older or newer version means for the user.
@@ -381,6 +501,105 @@ pub fn replace_feed(
         "INSERT OR REPLACE INTO meta (feed, cached_at) VALUES (?1, ?2)",
         params![feed.name(), Utc::now().timestamp()],
     )?;
+    tx.commit()
+}
+
+/// Records a download of both notice feeds at `now`: adds and updates the
+/// notices in it, counts a miss for each one it left out, and deletes those
+/// left out for [`NOTICE_KEPT_FOR`] and [`MISSES_TO_DELETE`] downloads.
+/// Returns how many were deleted.
+pub fn record_notices(
+    conn: &mut Connection,
+    entries: &[NoticeEntry],
+    now: DateTime<Utc>,
+) -> rusqlite::Result<usize> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Every notice misses this download until the upsert finds it in it,
+    // which clears its misses again.
+    tx.execute("UPDATE notices SET listed = 0", [])?;
+    tx.execute(
+        "UPDATE notices SET misses = misses + 1, last_miss = ?1
+         WHERE last_miss IS NULL OR last_miss <= ?2",
+        params![now.timestamp(), (now - MISS_GAP).timestamp()],
+    )?;
+    upsert_listed(&tx, entries, now)?;
+    let deleted = tx.execute(
+        "DELETE FROM notices
+         WHERE listed = 0 AND last_listed <= ?1 AND misses >= ?2",
+        params![(now - NOTICE_KEPT_FOR).timestamp(), MISSES_TO_DELETE],
+    )?;
+    tx.commit()?;
+    Ok(deleted)
+}
+
+/// Stores `entries` as listed in a download at `at`, keeping whether they
+/// were read and clearing their misses.
+fn upsert_listed(
+    tx: &Transaction,
+    entries: &[NoticeEntry],
+    at: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    let mut upsert = tx.prepare(
+        "INSERT INTO notices (key, feed, raw, feed_order, listed, last_listed)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)
+         ON CONFLICT (key) DO UPDATE SET
+             feed = excluded.feed,
+             raw = excluded.raw,
+             feed_order = excluded.feed_order,
+             listed = 1,
+             last_listed = excluded.last_listed,
+             misses = 0,
+             last_miss = NULL",
+    )?;
+    for (order, entry) in entries.iter().enumerate() {
+        upsert.execute(params![
+            entry.key,
+            entry.feed.name(),
+            entry.raw,
+            order as i64,
+            at.timestamp()
+        ])?;
+    }
+    Ok(())
+}
+
+/// Every stored notice, in no particular order.
+pub fn stored_notices(conn: &Connection) -> rusqlite::Result<Vec<StoredNotice>> {
+    conn.prepare("SELECT key, feed, raw, feed_order, listed, last_listed, read FROM notices")?
+        .query_map([], |row| {
+            let feed: String = row.get(1)?;
+            let last_listed: i64 = row.get(5)?;
+            Ok((
+                StoredNotice {
+                    key: row.get(0)?,
+                    feed: NoticeFeed::Announcements,
+                    raw: row.get(2)?,
+                    feed_order: row.get(3)?,
+                    listed: row.get(4)?,
+                    last_listed: DateTime::from_timestamp(last_listed, 0).unwrap_or_default(),
+                    read: row.get(6)?,
+                },
+                feed,
+            ))
+        })?
+        .filter_map(|row| match row {
+            Ok((notice, feed)) => {
+                NoticeFeed::from_name(&feed).map(|feed| Ok(StoredNotice { feed, ..notice }))
+            }
+            Err(e) => Some(Err(e)),
+        })
+        .collect()
+}
+
+/// Marks the notices with these keys as read.
+pub fn mark_notices_read(conn: &mut Connection, keys: &[String]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut mark = tx.prepare("UPDATE notices SET read = 1 WHERE key = ?1")?;
+        for key in keys {
+            mark.execute([key])?;
+        }
+    }
     tx.commit()
 }
 
@@ -1187,7 +1406,8 @@ mod tests {
                 include_str!("../../../testdata/routes.txt").to_string(),
             )
             .unwrap();
-            conn.execute_batch("DROP TABLE stop_sisters").unwrap();
+            conn.execute_batch("DROP TABLE stop_sisters; DROP TABLE notices")
+                .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
             cached_at(&conn, Feed::Routes).unwrap()
         };
@@ -1208,6 +1428,156 @@ mod tests {
         // And the new table is filled from them.
         let viru = stops_by_id(&conn, &["10001-1".to_string()], None).unwrap();
         assert_eq!(viru[0].sister_id.as_deref(), Some("10001-2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_3_database_moves_its_saved_feeds_into_notices() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_notices_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+
+        // Version 3 kept the feeds whole in notice_feeds.
+        let imported_at = {
+            let mut conn = open(&file).unwrap();
+            replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+            conn.execute_batch(&format!("DROP TABLE notices; {NOTICE_FEEDS}"))
+                .unwrap();
+            conn.execute(
+                "INSERT INTO notice_feeds (feed, body, fetched_at) VALUES
+                     ('announcements', ?1, 1000), ('interruptions', '[]', 1000)",
+                [r#"[{"transport":"Buss","routes":"5","title":"Uus","info":"<p>x</p>"}]"#],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            cached_at(&conn, Feed::Stops).unwrap()
+        };
+        assert_eq!(upgrade(&file).unwrap(), Upgrade::Silent);
+
+        let conn = open(&file).unwrap();
+        assert_eq!(cached_at(&conn, Feed::Stops).unwrap(), imported_at);
+        let stored = stored_notices(&conn).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].feed, NoticeFeed::Announcements);
+        assert_eq!(stored[0].last_listed.timestamp(), 1000);
+        assert!(stored[0].listed && !stored[0].read);
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'notice_feeds'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn entry(key: &str) -> NoticeEntry {
+        NoticeEntry {
+            key: key.to_string(),
+            feed: NoticeFeed::Announcements,
+            raw: "{}".to_string(),
+        }
+    }
+
+    fn keys(conn: &Connection) -> Vec<String> {
+        let mut keys: Vec<String> = stored_notices(conn)
+            .unwrap()
+            .into_iter()
+            .map(|notice| notice.key)
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn day(days: i64, hours: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+            + chrono::TimeDelta::days(days)
+            + chrono::TimeDelta::hours(hours)
+    }
+
+    #[test]
+    fn notices_the_site_drops_are_kept_for_a_week_and_two_misses() {
+        let mut conn = open_in_memory().unwrap();
+        record_notices(&mut conn, &[entry("a"), entry("b")], day(0, 0)).unwrap();
+
+        // b is dropped: kept, as an earlier one.
+        record_notices(&mut conn, &[entry("a")], day(0, 1)).unwrap();
+        let b = stored_notices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|notice| notice.key == "b")
+            .unwrap();
+        assert!(!b.listed);
+        // Downloads within hours of each other are one miss.
+        record_notices(&mut conn, &[entry("a")], day(0, 2)).unwrap();
+        let b = stored_notices(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|notice| notice.key == "b")
+            .unwrap();
+        assert_eq!(
+            b,
+            StoredNotice {
+                listed: false,
+                ..b.clone()
+            }
+        );
+        // Missed twice, but not yet a week: kept.
+        record_notices(&mut conn, &[entry("a")], day(6, 0)).unwrap();
+        assert_eq!(keys(&conn), ["a", "b"]);
+        // A week on, the next download deletes it.
+        assert_eq!(
+            record_notices(&mut conn, &[entry("a")], day(8, 0)).unwrap(),
+            1
+        );
+        assert_eq!(keys(&conn), ["a"]);
+    }
+
+    #[test]
+    fn one_empty_download_after_a_long_gap_deletes_nothing() {
+        let mut conn = open_in_memory().unwrap();
+        record_notices(&mut conn, &[entry("a")], day(0, 0)).unwrap();
+        // Two weeks later the site briefly answers with nothing.
+        assert_eq!(record_notices(&mut conn, &[], day(14, 0)).unwrap(), 0);
+        assert_eq!(record_notices(&mut conn, &[], day(14, 1)).unwrap(), 0);
+        // Then lists it again, which starts the count over.
+        record_notices(&mut conn, &[entry("a")], day(14, 2)).unwrap();
+        assert_eq!(record_notices(&mut conn, &[], day(30, 0)).unwrap(), 0);
+        assert_eq!(keys(&conn), ["a"]);
+    }
+
+    #[test]
+    fn read_notices_stay_read_when_downloaded_again() {
+        let mut conn = open_in_memory().unwrap();
+        record_notices(&mut conn, &[entry("a"), entry("b")], day(0, 0)).unwrap();
+        mark_notices_read(&mut conn, &["a".to_string()]).unwrap();
+        record_notices(&mut conn, &[entry("b"), entry("a")], day(1, 0)).unwrap();
+        let read: Vec<(String, bool, i64)> = stored_notices(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|notice| (notice.key, notice.read, notice.feed_order))
+            .collect();
+        assert!(read.contains(&("a".to_string(), true, 1)));
+        assert!(read.contains(&("b".to_string(), false, 0)));
+    }
+
+    #[test]
+    fn rebuilding_the_timetables_keeps_the_notices() {
+        let dir =
+            std::env::temp_dir().join(format!("tasku_db_keep_notices_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+        {
+            let mut conn = open(&file).unwrap();
+            record_notices(&mut conn, &[entry("a")], day(0, 0)).unwrap();
+            mark_notices_read(&mut conn, &["a".to_string()]).unwrap();
+        }
+        rebuild(&file).unwrap();
+        let conn = open(&file).unwrap();
+        assert!(stored_notices(&conn).unwrap()[0].read);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
