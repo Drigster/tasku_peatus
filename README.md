@@ -1,6 +1,4 @@
-<img src="src/assets/logo.svg" width="96" align="right" alt="Tasku Peatus logo">
-
-# Tasku Peatus
+# <img src="src/assets/logo.svg" width="48" align="absmiddle" alt=""> Tasku Peatus
 
 Upcoming public transport departures from the stops around you in Tallinn, built with
 [Freya](https://freyaui.dev). Runs on desktop Linux, Android and Sailfish OS.
