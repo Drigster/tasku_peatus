@@ -59,6 +59,11 @@ pub struct Notice {
 }
 
 impl Notice {
+    /// Whether this is a disruption the site lists now.
+    pub fn is_current_disruption(&self) -> bool {
+        self.current && self.kind == NoticeKind::Disruption
+    }
+
     /// Names the notice for remembering it was seen: the same notice in the
     /// next download has the same key.
     pub fn key(&self) -> String {
@@ -203,6 +208,14 @@ pub fn feed_entries(body: &str, feed: NoticeFeed) -> Result<Vec<NoticeEntry>, St
         .collect()
 }
 
+/// Where a kind of notice sorts among the current ones.
+fn kind_rank(kind: NoticeKind) -> u8 {
+    match kind {
+        NoticeKind::Disruption => 0,
+        NoticeKind::Announcement => 1,
+    }
+}
+
 fn kind_of(feed: NoticeFeed) -> NoticeKind {
     match feed {
         NoticeFeed::Interruptions => NoticeKind::Disruption,
@@ -232,8 +245,10 @@ fn to_notices(stored: Vec<db::StoredNotice>, now: DateTime<Utc>) -> Vec<Notice> 
     notices.sort_by(|(a, a_order, a_listed), (b, b_order, b_listed)| {
         b.current.cmp(&a.current).then_with(|| {
             if a.current {
-                // Disruptions sort first; feed order follows them.
-                a_order.cmp(b_order)
+                // Disruptions first, then each feed in its own order.
+                kind_rank(a.kind)
+                    .cmp(&kind_rank(b.kind))
+                    .then(a_order.cmp(b_order))
             } else {
                 b_listed.cmp(a_listed)
             }
@@ -340,20 +355,29 @@ fn routes(kind: NoticeKind, transport: &str, routes: &str) -> Vec<RouteType> {
     found
 }
 
-/// An announcement's route code as a route: 126 is bus 26A, 305 tram 5.
+/// A tram route as the timetables and live departures name it: "T5".
+fn tram_name(number: &str) -> String {
+    if number.starts_with('T') {
+        number.to_string()
+    } else {
+        format!("T{number}")
+    }
+}
+
+/// An announcement's route code as a route: 126 is bus 26A, 305 tram T5.
 fn from_route_code(code: u32) -> RouteType {
     match code {
         0..100 => RouteType::Bus(code.to_string()),
         100..200 => RouteType::Bus(format!("{}A", code % 100)),
         200..300 => RouteType::Bus(format!("{}B", code % 100)),
-        300..400 => RouteType::Tram((code % 100).to_string()),
+        300..400 => RouteType::Tram(tram_name(&(code % 100).to_string())),
         _ => RouteType::Trol((code % 100).to_string()),
     }
 }
 
 fn with_mode(mode: &str, number: String) -> RouteType {
     match mode {
-        "Tramm" => RouteType::Tram(number),
+        "Tramm" => RouteType::Tram(tram_name(&number)),
         "Troll" => RouteType::Trol(number),
         _ => RouteType::Bus(number),
     }
@@ -658,8 +682,17 @@ mod tests {
         assert_eq!(from_route_code(8), RouteType::Bus("8".into()));
         assert_eq!(from_route_code(108), RouteType::Bus("8A".into()));
         assert_eq!(from_route_code(221), RouteType::Bus("21B".into()));
-        assert_eq!(from_route_code(305), RouteType::Tram("5".into()));
+        assert_eq!(from_route_code(305), RouteType::Tram("T5".into()));
         assert_eq!(from_route_code(481), RouteType::Trol("81".into()));
+    }
+
+    #[test]
+    fn names_trams_like_the_live_departures() {
+        assert_eq!(with_mode("Tramm", "5".into()), RouteType::Tram("T5".into()));
+        assert_eq!(
+            with_mode("Tramm", "T5".into()),
+            RouteType::Tram("T5".into())
+        );
     }
 
     #[test]
@@ -671,7 +704,7 @@ mod tests {
             [Notice {
                 kind: NoticeKind::Disruption,
                 title: "Trammiliiklus on häiritud".into(),
-                routes: vec![RouteType::Tram("5".into()), RouteType::Tram("6".into())],
+                routes: vec![RouteType::Tram("T5".into()), RouteType::Tram("T6".into())],
                 period: "07.12.2026 14:10 – 07.12.2026 16:00".into(),
                 body: vec![vec![text("Avarii tõttu")]],
                 current: true,

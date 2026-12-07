@@ -15,7 +15,10 @@ use crate::{
 };
 
 /// Colour of the disruption marker, from the site's warning triangle.
-const DISRUPTION_COLOR: Color = Color::from_rgb(0xe5, 0x39, 0x35);
+pub(crate) const DISRUPTION_COLOR: Color = Color::from_rgb(0xe5, 0x39, 0x35);
+
+/// A disruption card's background, a light tint of [`DISRUPTION_COLOR`].
+const DISRUPTION_BACKGROUND: Color = Color::from_rgb(0xfd, 0xe4, 0xe2);
 
 const MUTED_TEXT: Color = Color::from_rgb(90, 90, 90);
 
@@ -238,6 +241,7 @@ impl Component for NoticeCard {
         let expandable = !notice.body.is_empty();
         let title = notice.title.clone();
 
+        let disruption = notice.kind == NoticeKind::Disruption;
         let kind_label = match notice.kind {
             NoticeKind::Disruption => "Disruption",
             NoticeKind::Announcement => "Announcement",
@@ -252,7 +256,20 @@ impl Component for NoticeCard {
             .padding(12.0)
             .corner_radius(6.0)
             .shadow(card_shadow())
-            .background(primary)
+            .background(if disruption {
+                DISRUPTION_BACKGROUND
+            } else {
+                primary
+            })
+            // A thick red edge sets disruptions apart from announcements at
+            // a glance.
+            .maybe(disruption, |card| {
+                card.border(
+                    Border::new()
+                        .fill(DISRUPTION_COLOR)
+                        .width(BorderWidth::new(0.0, 0.0, 0.0, 6.0)),
+                )
+            })
             .color(text_primary)
             .maybe(expandable, |card| {
                 card.on_press(move |_| {
@@ -287,15 +304,20 @@ impl Component for NoticeCard {
                                 .height(Size::px(16.0)),
                             )
                             .child(
-                                label()
+                                paragraph()
                                     .width(Size::flex(1.0))
                                     .font_size(13.0)
                                     .color(MUTED_TEXT)
                                     .max_lines(1)
-                                    .text(if notice.period.is_empty() {
-                                        kind_label.to_string()
+                                    .span(if disruption {
+                                        Span::new(kind_label)
+                                            .color(DISRUPTION_COLOR)
+                                            .font_weight(FontWeight::BOLD)
                                     } else {
-                                        format!("{kind_label} · {}", notice.period)
+                                        Span::new(kind_label)
+                                    })
+                                    .maybe(!notice.period.is_empty(), |line| {
+                                        line.span(format!(" · {}", notice.period))
                                     }),
                             )
                             // Unread when the tab was opened.

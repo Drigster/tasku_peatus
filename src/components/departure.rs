@@ -1,5 +1,6 @@
 use freya::{
     animation::{AnimNum, Ease, OnCreation, use_animation},
+    icons::lucide,
     prelude::*,
     radio::use_radio,
 };
@@ -7,6 +8,7 @@ use freya::{
 use crate::{
     components::{CARD_LAYER, TripStops, shadow_behind},
     launch_config::DataChannel,
+    pages::DISRUPTION_COLOR,
     utils::transit::{db::TripRef, parsers::routes::RouteType},
 };
 
@@ -108,6 +110,14 @@ impl Component for DepartureComponent {
         });
 
         let (transport_icon, transport_color) = self.route_type.get_transport_icon_and_color();
+
+        // A current disruption names this route.
+        let notices = radio.slice(DataChannel::NoticesUpdate, |s| &s.notices);
+        let disrupted = notices.read().as_deref().is_some_and(|notices| {
+            notices.iter().any(|notice| {
+                notice.is_current_disruption() && notice.routes.contains(&self.route_type)
+            })
+        });
 
         // Tapping the row opens the trip of its next departure under it.
         let mut expanded = use_state(|| false);
@@ -216,7 +226,17 @@ impl Component for DepartureComponent {
                                                             .destination_name
                                                             .clone(),
                                                     ),
-                                            ),
+                                            )
+                                            // After the destination, where it
+                                            // reads as part of the route.
+                                            .maybe_child(disrupted.then(|| {
+                                                SvgViewer::new(lucide::triangle_alert())
+                                                    .color(DISRUPTION_COLOR)
+                                                    .stroke_width(2.5)
+                                                    .width(Size::px(20.0))
+                                                    .height(Size::px(20.0))
+                                                    .into_element()
+                                            })),
                                     )
                                     .child({
                                         // One span per time so the unconfirmed ones can

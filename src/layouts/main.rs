@@ -9,6 +9,8 @@ use crate::{
     app::Route,
     components::{OfflinePrompt, RebuildPrompt, UpdatePrompt},
     launch_config::DataChannel,
+    pages::DISRUPTION_COLOR,
+    utils::notices::Notice,
 };
 
 #[derive(PartialEq)]
@@ -41,11 +43,13 @@ impl Component for AppLayout {
         let scale = *scale_factor.read();
 
         let radio = use_radio(DataChannel::NoticesUpdate);
-        let unread = {
+        let (disruption, unread) = {
             let data = radio.read();
-            data.notices.as_deref().map_or(0, |notices| {
-                notices.iter().filter(|notice| !notice.read).count()
-            })
+            let notices = data.notices.as_deref().unwrap_or_default();
+            (
+                notices.iter().any(Notice::is_current_disruption),
+                notices.iter().filter(|notice| !notice.read).count(),
+            )
         };
 
         let route = RouterContext::get().current::<Route>();
@@ -142,6 +146,7 @@ impl Component for AppLayout {
                         &route,
                         title_color,
                         0,
+                        None,
                     ))
                     .child(tab(
                         lucide::star(),
@@ -150,6 +155,7 @@ impl Component for AppLayout {
                         &route,
                         title_color,
                         0,
+                        None,
                     ))
                     .child(tab(
                         lucide::search(),
@@ -158,14 +164,22 @@ impl Component for AppLayout {
                         &route,
                         title_color,
                         0,
+                        None,
                     ))
+                    // While a disruption is on, the bell becomes a red
+                    // warning triangle.
                     .child(tab(
-                        lucide::bell(),
+                        if disruption {
+                            lucide::triangle_alert()
+                        } else {
+                            lucide::bell()
+                        },
                         "Notices",
                         Route::Notices,
                         &route,
                         title_color,
                         unread,
+                        disruption.then_some(DISRUPTION_COLOR),
                     ))
                     .into_element()
             }))
@@ -186,6 +200,7 @@ fn tab(
     current: &Route,
     color: Color,
     badge: usize,
+    icon_color: Option<Color>,
 ) -> Element {
     let active = *current == target;
     let color = if active {
@@ -193,6 +208,8 @@ fn tab(
     } else {
         color.with_a(INACTIVE_TAB_ALPHA)
     };
+    let alert = icon_color.is_some();
+    let icon_color = icon_color.unwrap_or(color);
     rect()
         .width(Size::flex(1.0))
         .height(Size::Fill)
@@ -210,8 +227,10 @@ fn tab(
                 .height(Size::px(24.0))
                 .child(
                     SvgViewer::new(icon)
-                        .color(color)
+                        .color(icon_color)
                         .maybe(active, |icon| icon.stroke_width(2.5))
+                        // A warning icon is drawn bold, active or not.
+                        .maybe(alert, |icon| icon.stroke_width(2.5))
                         .width(Size::Fill)
                         .height(Size::Fill),
                 )
@@ -232,7 +251,7 @@ fn tab(
 }
 
 /// Colour of the unread count, the site's warning red.
-const BADGE_COLOR: Color = Color::from_rgb(0xe5, 0x39, 0x35);
+const BADGE_COLOR: Color = DISRUPTION_COLOR;
 
 /// A count over the top right corner of a tab's icon.
 fn count_badge(count: usize) -> Element {
