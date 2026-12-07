@@ -6,3 +6,5 @@ mod use_departures;
 pub use use_departures::use_departures;
 mod use_ticker;
 pub use use_ticker::use_ticker;
+mod use_notices;
+pub use use_notices::use_notices;

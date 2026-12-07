@@ -16,8 +16,10 @@
 //! `publication_end_time` window (`dd.mm.yyyy HH:MM`, Tallinn time) outside
 //! which the site doesn't show them.
 //!
-//! Both bodies are saved in the timetable database as downloaded, and parsed
-//! again when shown, so the tab works offline with the last ones fetched.
+//! Each entry is stored in the timetable database as downloaded, and parsed
+//! again when shown. Notices stay after the site drops them, shown as
+//! earlier ones, until [`db::record_notices`] deletes them; the tab works
+//! offline from what's stored.
 
 use std::{sync::LazyLock, time::Duration};
 
@@ -25,7 +27,10 @@ use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::utils::transit::{db, parsers::routes::RouteType};
+use crate::utils::transit::{
+    db::{self, NoticeEntry, NoticeFeed},
+    parsers::routes::RouteType,
+};
 
 const ANNOUNCEMENTS_URL: &str = "https://transport.tallinn.ee/announcements.json";
 const INTERRUPTIONS_URL: &str = "https://transport.tallinn.ee/interruptions.json";
@@ -47,6 +52,18 @@ pub struct Notice {
     pub period: String,
     /// The `info` body, paragraph by paragraph.
     pub body: Vec<Vec<Inline>>,
+    /// Whether the site lists it now: the last download had it, and it's
+    /// inside its publication window. Otherwise it's an earlier one.
+    pub current: bool,
+    pub read: bool,
+}
+
+impl Notice {
+    /// Names the notice for remembering it was seen: the same notice in the
+    /// next download has the same key.
+    pub fn key(&self) -> String {
+        format!("{:?}|{}|{}", self.kind, self.title, self.period)
+    }
 }
 
 /// A run of a body paragraph's text in one style.
@@ -80,89 +97,149 @@ struct RawNotice {
 /// The notices to show, and whether they're a saved copy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
-    /// Disruptions first, then announcements, each in feed order, leaving
-    /// out those outside their publication window.
+    /// The current notices, disruptions first, then announcements, each in
+    /// feed order; then the earlier ones, most recently listed first.
     pub notices: Vec<Notice>,
-    /// When the shown notices were downloaded, if the server couldn't be
-    /// reached and they're the copy saved then.
+    /// When the stored notices were last downloaded, if the server couldn't
+    /// be reached and they're shown instead.
     pub saved_at: Option<DateTime<Local>>,
 }
 
-/// Names of the feeds in the database.
-const INTERRUPTIONS_FEED: &str = "interruptions";
-const ANNOUNCEMENTS_FEED: &str = "announcements";
-
-/// Downloads both feeds and saves them; without the server, falls back to
-/// the copy saved last time.
+/// Downloads both feeds and records them in the database, then shows what's
+/// stored; without the server, shows what's stored from before.
 pub fn load() -> Result<Loaded, String> {
-    let now = Local::now().naive_local();
+    let now = Utc::now();
     let downloaded = get(INTERRUPTIONS_URL).and_then(|interruptions| {
         let announcements = get(ANNOUNCEMENTS_URL)?;
-        let notices = to_notices(&interruptions, &announcements, now)?;
-        Ok((interruptions, announcements, notices))
+        let mut entries = feed_entries(&interruptions, NoticeFeed::Interruptions)?;
+        entries.extend(feed_entries(&announcements, NoticeFeed::Announcements)?);
+        Ok(entries)
     });
-    let error = match downloaded {
-        Ok((interruptions, announcements, notices)) => {
-            // Saved on its own thread: a timetable import holds the database
-            // for a while, and the notices needn't wait for it.
-            std::thread::spawn(move || {
-                if let Err(e) = save(&interruptions, &announcements) {
-                    log::warn!("Could not save the notices: {e}");
-                }
-            });
-            return Ok(Loaded {
-                notices,
+    match downloaded {
+        Ok(entries) => match record_and_read(&entries, now) {
+            Ok(stored) => Ok(Loaded {
+                notices: to_notices(stored, now),
                 saved_at: None,
-            });
-        }
-        Err(e) => e,
-    };
-    match saved() {
-        Ok(Some((interruptions, announcements, saved_at))) => {
-            log::warn!("Could not download the notices, showing the saved ones: {error}");
+            }),
+            // Still shown, as all current and unread.
+            Err(e) => {
+                log::warn!("Could not store the notices: {e}");
+                let stored = entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(order, entry)| db::StoredNotice {
+                        key: entry.key,
+                        feed: entry.feed,
+                        raw: entry.raw,
+                        feed_order: order as i64,
+                        listed: true,
+                        last_listed: now,
+                        read: false,
+                    })
+                    .collect();
+                Ok(Loaded {
+                    notices: to_notices(stored, now),
+                    saved_at: None,
+                })
+            }
+        },
+        Err(error) => {
+            let stored = open()
+                .and_then(|conn| db::stored_notices(&conn).map_err(|e| e.to_string()))
+                .map_err(|e| format!("{error}; nothing stored: {e}"))?;
+            let Some(saved_at) = stored.iter().map(|notice| notice.last_listed).max() else {
+                return Err(error);
+            };
+            log::warn!("Could not download the notices, showing the stored ones: {error}");
             Ok(Loaded {
-                notices: to_notices(&interruptions, &announcements, now)?,
+                notices: to_notices(stored, now),
                 saved_at: Some(saved_at.with_timezone(&Local)),
             })
         }
-        Ok(None) => Err(error),
-        Err(e) => Err(format!("{error}; no saved copy: {e}")),
     }
 }
 
-fn to_notices(
-    interruptions: &str,
-    announcements: &str,
-    now: NaiveDateTime,
-) -> Result<Vec<Notice>, String> {
-    let mut notices = parse(interruptions, NoticeKind::Disruption, now)?;
-    notices.extend(parse(announcements, NoticeKind::Announcement, now)?);
-    Ok(notices)
+/// Marks these notices as read in the database.
+pub fn mark_read(keys: &[String]) -> Result<(), String> {
+    let mut conn = open()?;
+    db::mark_notices_read(&mut conn, keys).map_err(|e| e.to_string())
 }
 
-fn save(interruptions: &str, announcements: &str) -> Result<(), String> {
-    let mut conn = db::open_reader(&db::path()).map_err(|e| e.to_string())?;
-    db::save_notice_feeds(
-        &mut conn,
-        &[
-            (INTERRUPTIONS_FEED, interruptions),
-            (ANNOUNCEMENTS_FEED, announcements),
-        ],
-    )
-    .map_err(|e| e.to_string())
+/// The database as the app's queries open it; the startup refresh creates
+/// and migrates it.
+fn open() -> Result<rusqlite::Connection, String> {
+    db::open_reader(&db::path()).map_err(|e| e.to_string())
 }
 
-/// Both saved feeds and when the older of them was downloaded, if both are
-/// saved.
-fn saved() -> Result<Option<(String, String, DateTime<Utc>)>, String> {
-    let conn = db::open_reader(&db::path()).map_err(|e| e.to_string())?;
-    let interruptions = db::notice_feed(&conn, INTERRUPTIONS_FEED).map_err(|e| e.to_string())?;
-    let announcements = db::notice_feed(&conn, ANNOUNCEMENTS_FEED).map_err(|e| e.to_string())?;
-    Ok(interruptions
-        .zip(announcements)
-        .map(|((interruptions, i_at), (announcements, a_at))| {
-            (interruptions, announcements, i_at.min(a_at))
-        }))
+fn record_and_read(
+    entries: &[NoticeEntry],
+    now: DateTime<Utc>,
+) -> Result<Vec<db::StoredNotice>, String> {
+    let mut conn = open()?;
+    let deleted = db::record_notices(&mut conn, entries, now).map_err(|e| e.to_string())?;
+    if deleted > 0 {
+        log::info!("Deleted {deleted} notices the site stopped listing");
+    }
+    db::stored_notices(&conn).map_err(|e| e.to_string())
+}
+
+/// The entries of a downloaded feed, with their keys. An empty body is no
+/// entries, as on the site.
+pub fn feed_entries(body: &str, feed: NoticeFeed) -> Result<Vec<NoticeEntry>, String> {
+    if body.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let values: Vec<serde_json::Value> = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    values
+        .into_iter()
+        .map(|value| {
+            let raw = RawNotice::deserialize(&value).map_err(|e| e.to_string())?;
+            Ok(NoticeEntry {
+                key: to_notice(raw, kind_of(feed)).key(),
+                feed,
+                raw: value.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn kind_of(feed: NoticeFeed) -> NoticeKind {
+    match feed {
+        NoticeFeed::Interruptions => NoticeKind::Disruption,
+        NoticeFeed::Announcements => NoticeKind::Announcement,
+    }
+}
+
+/// The stored notices as shown, in the order [`Loaded::notices`] has them.
+/// An entry that no longer parses is left out.
+fn to_notices(stored: Vec<db::StoredNotice>, now: DateTime<Utc>) -> Vec<Notice> {
+    let local_now = now.with_timezone(&Local).naive_local();
+    let mut notices: Vec<(Notice, i64, i64)> = stored
+        .into_iter()
+        .filter_map(|stored| {
+            let raw: RawNotice = serde_json::from_str(&stored.raw)
+                .inspect_err(|e| log::warn!("Stored notice {} doesn't parse: {e}", stored.key))
+                .ok()?;
+            let current = stored.listed && is_published(&raw, local_now);
+            let notice = Notice {
+                current,
+                read: stored.read,
+                ..to_notice(raw, kind_of(stored.feed))
+            };
+            Some((notice, stored.feed_order, stored.last_listed.timestamp()))
+        })
+        .collect();
+    notices.sort_by(|(a, a_order, a_listed), (b, b_order, b_listed)| {
+        b.current.cmp(&a.current).then_with(|| {
+            if a.current {
+                // Disruptions sort first; feed order follows them.
+                a_order.cmp(b_order)
+            } else {
+                b_listed.cmp(a_listed)
+            }
+        })
+    });
+    notices.into_iter().map(|(notice, ..)| notice).collect()
 }
 
 fn get(url: &str) -> Result<String, String> {
@@ -179,19 +256,6 @@ fn get(url: &str) -> Result<String, String> {
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("{url}: {e}"))
-}
-
-fn parse(body: &str, kind: NoticeKind, now: NaiveDateTime) -> Result<Vec<Notice>, String> {
-    // The site treats an empty response as no notices.
-    if body.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let raw: Vec<RawNotice> = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    Ok(raw
-        .into_iter()
-        .filter(|n| is_published(n, now))
-        .map(|n| to_notice(n, kind))
-        .collect())
 }
 
 fn is_published(notice: &RawNotice, now: NaiveDateTime) -> bool {
@@ -237,6 +301,8 @@ fn to_notice(raw: RawNotice, kind: NoticeKind) -> Notice {
         ),
         period,
         body: html_to_paragraphs(&info),
+        current: true,
+        read: false,
     }
 }
 
@@ -466,9 +532,37 @@ fn named_entity(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn at(text: &str) -> NaiveDateTime {
         parse_time(text).unwrap()
+    }
+
+    /// A feed as shown at `now` right after downloading it: its current
+    /// notices.
+    fn parse(body: &str, kind: NoticeKind, now: NaiveDateTime) -> Result<Vec<Notice>, String> {
+        let feed = match kind {
+            NoticeKind::Disruption => NoticeFeed::Interruptions,
+            NoticeKind::Announcement => NoticeFeed::Announcements,
+        };
+        let now = Local.from_local_datetime(&now).unwrap().to_utc();
+        let stored = feed_entries(body, feed)?
+            .into_iter()
+            .enumerate()
+            .map(|(order, entry)| db::StoredNotice {
+                key: entry.key,
+                feed: entry.feed,
+                raw: entry.raw,
+                feed_order: order as i64,
+                listed: true,
+                last_listed: now,
+                read: false,
+            })
+            .collect();
+        Ok(to_notices(stored, now)
+            .into_iter()
+            .filter(|notice| notice.current)
+            .collect())
     }
 
     fn text(text: &str) -> Inline {
@@ -580,6 +674,8 @@ mod tests {
                 routes: vec![RouteType::Tram("5".into()), RouteType::Tram("6".into())],
                 period: "07.12.2026 14:10 – 07.12.2026 16:00".into(),
                 body: vec![vec![text("Avarii tõttu")]],
+                current: true,
+                read: false,
             }]
         );
     }

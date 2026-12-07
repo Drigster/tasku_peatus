@@ -24,6 +24,9 @@ const LINK_COLOR: Color = Color::from_rgb(49, 161, 218);
 
 const BODY_FONT_SIZE: f32 = 14.0;
 
+/// The unread badge's red, for the tag on cards that were unread.
+const NEW_COLOR: Color = Color::from_rgb(0xe5, 0x39, 0x35);
+
 /// How long a card takes to open or close, as long as a stop's.
 const OPEN_MS: u64 = 200;
 
@@ -44,10 +47,12 @@ impl Component for Notices {
         let feed = use_state(|| Feed::Loading);
         let radio = use_radio(DataChannel::NoUpdate);
         let offline = radio.slice_mut(DataChannel::OfflineUpdate, |s| &mut s.offline);
+        let shared = radio.slice_mut(DataChannel::NoticesUpdate, |s| &mut s.notices);
 
         let load = move || {
             let mut feed = feed;
             let mut offline = offline.clone();
+            let mut shared = shared.clone();
             feed.set(Feed::Loading);
             spawn(async move {
                 match blocking::unblock(notices::load).await {
@@ -62,6 +67,26 @@ impl Component for Notices {
                             }
                         );
                         offline.set_if_modified(loaded.saved_at.is_some());
+                        // Shown here, so all of them are read now. The
+                        // page keeps showing which were new this time.
+                        let unread: Vec<String> = loaded
+                            .notices
+                            .iter()
+                            .filter(|notice| !notice.read)
+                            .map(Notice::key)
+                            .collect();
+                        let mut read = loaded.notices.clone();
+                        if !unread.is_empty() {
+                            read.iter_mut().for_each(|notice| notice.read = true);
+                            spawn(async move {
+                                if let Err(e) =
+                                    blocking::unblock(move || notices::mark_read(&unread)).await
+                                {
+                                    log::warn!("Could not mark the notices read: {e}");
+                                }
+                            });
+                        }
+                        shared.set(Some(read));
                         feed.set(Feed::Loaded(loaded));
                     }
                     Err(e) => {
@@ -101,14 +126,13 @@ impl Component for Notices {
                     ScrollView::new()
                         .width(Size::Fill)
                         .height(Size::Fill)
-                        .child(rect().width(Size::Fill).padding(8.0).spacing(8.0).children(
-                            loaded.notices.iter().map(|notice| {
-                                NoticeCard {
-                                    notice: notice.clone(),
-                                }
-                                .into_element()
-                            }),
-                        ))
+                        .child(
+                            rect()
+                                .width(Size::Fill)
+                                .padding(8.0)
+                                .spacing(8.0)
+                                .children(notice_list(&loaded.notices)),
+                        )
                         .into_element()
                 };
                 rect()
@@ -126,6 +150,48 @@ impl Component for Notices {
 
 fn centred(child: Element) -> Element {
     rect().expanded().center().child(child).into_element()
+}
+
+/// The cards, with a heading before the earlier ones, and a line saying
+/// there are no current ones if so.
+fn notice_list(notices: &[Notice]) -> Vec<Element> {
+    let mut elements = Vec::new();
+    if notices.first().is_some_and(|notice| !notice.current) {
+        elements.push(section_note("No current announcements."));
+    }
+    let mut earlier_shown = false;
+    for notice in notices {
+        if !notice.current && !earlier_shown {
+            elements.push(section_heading("Earlier"));
+            earlier_shown = true;
+        }
+        elements.push(
+            NoticeCard {
+                notice: notice.clone(),
+            }
+            .into_element(),
+        );
+    }
+    elements
+}
+
+fn section_heading(text: &'static str) -> Element {
+    label()
+        .margin((8.0, 4.0, 0.0, 4.0))
+        .font_size(15.0)
+        .font_weight(FontWeight::BOLD)
+        .color(Color::WHITE)
+        .text(text)
+        .into_element()
+}
+
+fn section_note(text: &'static str) -> Element {
+    label()
+        .margin((4.0, 4.0, 0.0, 4.0))
+        .font_size(14.0)
+        .color(Color::WHITE)
+        .text(text)
+        .into_element()
 }
 
 /// One notice: its headline, routes and dates; tapping it slides open the
@@ -232,6 +298,8 @@ impl Component for NoticeCard {
                                         format!("{kind_label} · {}", notice.period)
                                     }),
                             )
+                            // Unread when the tab was opened.
+                            .maybe_child((!notice.read).then(new_tag))
                             // Shows the card opens; turns down when it's open.
                             .maybe_child(expandable.then(|| {
                                 SvgViewer::new(lucide::chevron_right())
@@ -287,6 +355,22 @@ impl Component for NoticeCard {
                     .into_element()
             }))
     }
+}
+
+/// Marks a notice that was unread when the tab was opened.
+fn new_tag() -> Element {
+    rect()
+        .padding((1.0, 6.0))
+        .corner_radius(8.0)
+        .background(NEW_COLOR)
+        .child(
+            label()
+                .font_size(11.0)
+                .font_weight(FontWeight::BOLD)
+                .color(Color::WHITE)
+                .text("New"),
+        )
+        .into_element()
 }
 
 /// One paragraph of a notice's text, its links tappable where they are in

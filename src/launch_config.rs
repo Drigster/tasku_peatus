@@ -143,6 +143,10 @@ pub struct Data {
     /// and cleared by the next one that works.
     pub offline: bool,
 
+    /// The notices last loaded, for the unread count on the Notices tab.
+    /// `None` until they first load.
+    pub notices: Option<Vec<crate::utils::notices::Notice>>,
+
     pub state_tx: Option<futures_channel::mpsc::UnboundedSender<ChannelSend>>,
 }
 
@@ -164,6 +168,7 @@ pub enum DataChannel {
     StateUpdate,
     TickUpdate,
     OfflineUpdate,
+    NoticesUpdate,
 }
 
 impl RadioChannel<Data> for DataChannel {}

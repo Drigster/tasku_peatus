@@ -1,12 +1,14 @@
 use freya::{
     icons::lucide,
     prelude::*,
+    radio::use_radio,
     router::{Outlet, RouterContext},
 };
 
 use crate::{
     app::Route,
     components::{OfflinePrompt, RebuildPrompt, UpdatePrompt},
+    launch_config::DataChannel,
 };
 
 #[derive(PartialEq)]
@@ -37,6 +39,14 @@ impl Component for AppLayout {
 
         let scale_factor: State<f32> = use_state(|| 2.625);
         let scale = *scale_factor.read();
+
+        let radio = use_radio(DataChannel::NoticesUpdate);
+        let unread = {
+            let data = radio.read();
+            data.notices.as_deref().map_or(0, |notices| {
+                notices.iter().filter(|notice| !notice.read).count()
+            })
+        };
 
         let route = RouterContext::get().current::<Route>();
         let on_logs = route == Route::Logs;
@@ -131,6 +141,7 @@ impl Component for AppLayout {
                         Route::Timetable,
                         &route,
                         title_color,
+                        0,
                     ))
                     .child(tab(
                         lucide::star(),
@@ -138,6 +149,7 @@ impl Component for AppLayout {
                         Route::Favourites,
                         &route,
                         title_color,
+                        0,
                     ))
                     .child(tab(
                         lucide::search(),
@@ -145,6 +157,7 @@ impl Component for AppLayout {
                         Route::Search,
                         &route,
                         title_color,
+                        0,
                     ))
                     .child(tab(
                         lucide::bell(),
@@ -152,6 +165,7 @@ impl Component for AppLayout {
                         Route::Notices,
                         &route,
                         title_color,
+                        unread,
                     ))
                     .into_element()
             }))
@@ -165,7 +179,14 @@ const INACTIVE_TAB_ALPHA: u8 = 150;
 
 /// One tab of the bottom bar: switches to `target` in place, so the tabs
 /// don't stack up history.
-fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: Color) -> Element {
+fn tab(
+    icon: Bytes,
+    name: &'static str,
+    target: Route,
+    current: &Route,
+    color: Color,
+    badge: usize,
+) -> Element {
     let active = *current == target;
     let color = if active {
         color
@@ -184,11 +205,17 @@ fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: C
             }
         })
         .child(
-            SvgViewer::new(icon)
-                .color(color)
-                .maybe(active, |icon| icon.stroke_width(2.5))
+            rect()
                 .width(Size::px(24.0))
-                .height(Size::px(24.0)),
+                .height(Size::px(24.0))
+                .child(
+                    SvgViewer::new(icon)
+                        .color(color)
+                        .maybe(active, |icon| icon.stroke_width(2.5))
+                        .width(Size::Fill)
+                        .height(Size::Fill),
+                )
+                .maybe_child((badge > 0).then(|| count_badge(badge))),
         )
         .child(
             label()
@@ -200,6 +227,33 @@ fn tab(icon: Bytes, name: &'static str, target: Route, current: &Route, color: C
                 })
                 .color(color)
                 .text(name),
+        )
+        .into_element()
+}
+
+/// Colour of the unread count, the site's warning red.
+const BADGE_COLOR: Color = Color::from_rgb(0xe5, 0x39, 0x35);
+
+/// A count over the top right corner of a tab's icon.
+fn count_badge(count: usize) -> Element {
+    rect()
+        .position(Position::new_absolute().top(-5.0).right(-9.0))
+        .min_width(Size::px(16.0))
+        .height(Size::px(16.0))
+        .padding((0.0, 4.0))
+        .center()
+        .corner_radius(8.0)
+        .background(BADGE_COLOR)
+        .child(
+            label()
+                .font_size(10.0)
+                .font_weight(FontWeight::BOLD)
+                .color(Color::WHITE)
+                .text(if count > 9 {
+                    "9+".to_string()
+                } else {
+                    count.to_string()
+                }),
         )
         .into_element()
 }
