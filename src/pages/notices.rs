@@ -1,7 +1,7 @@
 use freya::{icons::lucide, prelude::*};
 
 use crate::{
-    components::{CARD_LAYER, Loader, prompt_button, route_badge, shadow_behind},
+    components::{Loader, card_shadow, prompt_button, route_badge},
     utils::{
         self,
         notices::{self, Inline, Notice, NoticeKind},
@@ -119,77 +119,79 @@ impl Component for NoticeCard {
             NoticeKind::Announcement => "Announcement",
         };
 
-        rect().width(Size::Fill).child(shadow_behind(6.0)).child(
-            rect()
-                .width(Size::Fill)
-                .padding(12.0)
-                .spacing(8.0)
-                .corner_radius(6.0)
-                .layer(Layer::Relative(CARD_LAYER))
-                .background(primary)
-                .color(text_primary)
-                .on_press(move |_| {
-                    expanded.toggle();
-                    log::info!(
-                        "{} the notice \"{title}\"",
-                        if expanded() { "Opened" } else { "Closed" }
-                    );
-                })
-                .child(
-                    rect()
-                        .width(Size::Fill)
-                        .horizontal()
-                        .cross_align(Alignment::Center)
-                        .spacing(6.0)
-                        .child(
-                            SvgViewer::new(match notice.kind {
-                                NoticeKind::Disruption => lucide::triangle_alert(),
-                                NoticeKind::Announcement => lucide::bell(),
-                            })
-                            .color(match notice.kind {
-                                NoticeKind::Disruption => DISRUPTION_COLOR,
-                                NoticeKind::Announcement => MUTED_TEXT,
-                            })
-                            .width(Size::px(16.0))
-                            .height(Size::px(16.0)),
-                        )
-                        .child(label().font_size(13.0).color(MUTED_TEXT).text(
-                            if notice.period.is_empty() {
-                                kind_label.to_string()
-                            } else {
-                                format!("{kind_label} · {}", notice.period)
-                            },
-                        )),
-                )
-                .child(
-                    paragraph()
-                        .width(Size::Fill)
-                        .font_size(16.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .span(notice.title.clone()),
-                )
-                .maybe_child((!notice.routes.is_empty()).then(|| {
-                    rect()
-                        .width(Size::Fill)
-                        .horizontal()
-                        .content(Content::wrap_spacing(4.0))
-                        .spacing(4.0)
-                        .children(
-                            notice
-                                .routes
-                                .iter()
-                                .map(|route| route_badge(route, text_primary)),
-                        )
-                        .into_element()
-                }))
-                .maybe_child(open.then(|| {
-                    rect()
-                        .width(Size::Fill)
-                        .spacing(8.0)
-                        .children(notice.body.iter().map(|inlines| body_paragraph(inlines)))
-                        .into_element()
-                })),
-        )
+        // The shadow is on the card itself: a `shadow_behind` element fills
+        // its parent, and this card's height comes from its text, so it
+        // filled the whole list. The cards don't overlap, so each one is
+        // drawn over the shadow of the one before it anyway.
+        rect()
+            .width(Size::Fill)
+            .padding(12.0)
+            .spacing(8.0)
+            .corner_radius(6.0)
+            .shadow(card_shadow())
+            .background(primary)
+            .color(text_primary)
+            .on_press(move |_| {
+                expanded.toggle();
+                log::info!(
+                    "{} the notice \"{title}\"",
+                    if expanded() { "Opened" } else { "Closed" }
+                );
+            })
+            .child(
+                rect()
+                    .width(Size::Fill)
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(6.0)
+                    .child(
+                        SvgViewer::new(match notice.kind {
+                            NoticeKind::Disruption => lucide::triangle_alert(),
+                            NoticeKind::Announcement => lucide::bell(),
+                        })
+                        .color(match notice.kind {
+                            NoticeKind::Disruption => DISRUPTION_COLOR,
+                            NoticeKind::Announcement => MUTED_TEXT,
+                        })
+                        .width(Size::px(16.0))
+                        .height(Size::px(16.0)),
+                    )
+                    .child(label().font_size(13.0).color(MUTED_TEXT).text(
+                        if notice.period.is_empty() {
+                            kind_label.to_string()
+                        } else {
+                            format!("{kind_label} · {}", notice.period)
+                        },
+                    )),
+            )
+            .child(
+                paragraph()
+                    .width(Size::Fill)
+                    .font_size(16.0)
+                    .font_weight(FontWeight::MEDIUM)
+                    .span(notice.title.clone()),
+            )
+            .maybe_child((!notice.routes.is_empty()).then(|| {
+                rect()
+                    .width(Size::Fill)
+                    .horizontal()
+                    .content(Content::wrap_spacing(4.0))
+                    .spacing(4.0)
+                    .children(
+                        notice
+                            .routes
+                            .iter()
+                            .map(|route| route_badge(route, text_primary)),
+                    )
+                    .into_element()
+            }))
+            .maybe_child(open.then(|| {
+                rect()
+                    .width(Size::Fill)
+                    .spacing(8.0)
+                    .children(notice.body.iter().map(|inlines| body_paragraph(inlines)))
+                    .into_element()
+            }))
     }
 }
 
