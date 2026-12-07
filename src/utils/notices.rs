@@ -42,10 +42,17 @@ pub struct Notice {
     pub routes: Vec<RouteType>,
     /// When it applies, as the feed writes it: "from 07.12.2026", or a range.
     pub period: String,
-    /// The `info` body as plain text, paragraphs separated by blank lines.
-    pub body: String,
-    /// Links in the body, as (text, url).
-    pub links: Vec<(String, String)>,
+    /// The `info` body, paragraph by paragraph.
+    pub body: Vec<Vec<Inline>>,
+}
+
+/// A run of a body paragraph's text in one style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inline {
+    pub text: String,
+    pub bold: bool,
+    /// Where the text links to, if it's a link.
+    pub link: Option<String>,
 }
 
 /// One entry of either feed; the fields one feed lacks stay empty.
@@ -151,8 +158,7 @@ fn to_notice(raw: RawNotice, kind: NoticeKind) -> Notice {
             raw.routes.as_deref().unwrap_or_default(),
         ),
         period,
-        body: html_to_text(&info),
-        links: links(&info),
+        body: html_to_paragraphs(&info),
     }
 }
 
@@ -209,45 +215,117 @@ fn with_mode(mode: &str, number: String) -> RouteType {
     }
 }
 
-static BREAK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>|</(p|div|h[1-6])>|<li[^>]*>").unwrap());
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
-static LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<a\s[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#).unwrap()
-});
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*>").unwrap());
+static HREF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap());
 static ENTITY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);").unwrap());
 
-/// The body as plain text: one line per paragraph, blank lines between them.
-fn html_to_text(html: &str) -> String {
-    let with_breaks = BREAK.replace_all(html, "\n");
-    let text = decode_entities(&TAG.replace_all(&with_breaks, ""));
-    text.lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-/// The body's links, as (text, url). A link without text is named by its
-/// url.
-fn links(html: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = Vec::new();
-    for capture in LINK.captures_iter(html) {
-        let url = decode_entities(&capture[1]).trim().to_string();
-        if !url.starts_with("http") {
-            continue;
-        }
-        let text = decode_entities(&TAG.replace_all(&capture[2], ""))
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let text = if text.is_empty() { url.clone() } else { text };
-        if !found.iter().any(|(_, seen)| *seen == url) {
-            found.push((text, url));
+/// The body's paragraphs, keeping bold text and links where they are in the
+/// text. Any other markup is dropped.
+fn html_to_paragraphs(html: &str) -> Vec<Vec<Inline>> {
+    let mut builder = BodyBuilder::default();
+    let mut text_start = 0;
+    for tag in TAG.captures_iter(html) {
+        let whole = tag.get(0).unwrap();
+        builder.text(&html[text_start..whole.start()]);
+        text_start = whole.end();
+        let closing = !tag[1].is_empty();
+        match tag[2].to_ascii_lowercase().as_str() {
+            "p" | "div" | "br" | "li" | "ul" | "ol" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5"
+            | "h6" => builder.end_paragraph(),
+            "strong" | "b" if closing => builder.bold = builder.bold.saturating_sub(1),
+            "strong" | "b" => builder.bold += 1,
+            "a" if closing => builder.end_link(),
+            "a" => builder.start_link(
+                HREF.captures(whole.as_str())
+                    .map(|href| decode_entities(&href[1]).trim().to_string())
+                    .filter(|url| url.starts_with("http://") || url.starts_with("https://")),
+            ),
+            _ => {}
         }
     }
-    found
+    builder.text(&html[text_start..]);
+    builder.end_paragraph();
+    builder.paragraphs
+}
+
+#[derive(Default)]
+struct BodyBuilder {
+    paragraphs: Vec<Vec<Inline>>,
+    current: Vec<Inline>,
+    /// How many bold tags are open.
+    bold: u32,
+    link: Option<String>,
+    /// Whether the open link has shown any text yet.
+    link_has_text: bool,
+}
+
+impl BodyBuilder {
+    fn text(&mut self, html: &str) {
+        let decoded = decode_entities(html);
+        let mut text = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Keep the spaces at the edges, collapsed, so words of neighbouring
+        // runs stay apart.
+        if decoded.starts_with(char::is_whitespace) && !text.is_empty() {
+            text.insert(0, ' ');
+        }
+        if decoded.ends_with(char::is_whitespace) {
+            text.push(' ');
+        }
+        self.push(text);
+    }
+
+    fn push(&mut self, mut text: String) {
+        let after_space = self
+            .current
+            .last()
+            .is_none_or(|last| last.text.ends_with(' '));
+        if after_space {
+            text = text.trim_start().to_string();
+        }
+        if text.is_empty() {
+            return;
+        }
+        if self.link.is_some() {
+            self.link_has_text = true;
+        }
+        let bold = self.bold > 0;
+        match self.current.last_mut() {
+            Some(last) if last.bold == bold && last.link == self.link => last.text.push_str(&text),
+            _ => self.current.push(Inline {
+                text,
+                bold,
+                link: self.link.clone(),
+            }),
+        }
+    }
+
+    fn start_link(&mut self, url: Option<String>) {
+        self.link = url;
+        self.link_has_text = false;
+    }
+
+    /// Closes the open link, naming it by its url if it had no text.
+    fn end_link(&mut self) {
+        if let Some(url) = self.link.clone()
+            && !self.link_has_text
+        {
+            self.push(url);
+        }
+        self.link = None;
+    }
+
+    fn end_paragraph(&mut self) {
+        if let Some(last) = self.current.last_mut() {
+            last.text.truncate(last.text.trim_end().len());
+        }
+        self.current.retain(|inline| !inline.text.is_empty());
+        if !self.current.is_empty() {
+            self.paragraphs.push(std::mem::take(&mut self.current));
+        }
+    }
 }
 
 fn decode_entities(text: &str) -> String {
@@ -315,6 +393,28 @@ mod tests {
         parse_time(text).unwrap()
     }
 
+    fn text(text: &str) -> Inline {
+        Inline {
+            text: text.into(),
+            bold: false,
+            link: None,
+        }
+    }
+
+    fn bold(text: &str) -> Inline {
+        Inline {
+            bold: true,
+            ..super::tests::text(text)
+        }
+    }
+
+    fn plain(body: &[Vec<Inline>]) -> String {
+        body.iter()
+            .map(|p| p.iter().map(|i| i.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     const ANNOUNCEMENTS: &str = r#"[{"transport":"Buss","routes":"8, 26, 126, 41","stops":"","info":"<p>Alates 07.12.2026 tehakse bussiliinidel nr 8, 26, 26A ja 41 Paldiski maanteel linnast v&auml;ljuval suunal peatus Hipodroom<\/p>","stop_codes":"","publication_start_time":"07.12.2026 07:30","publication_end_time":"14.12.2026 23:59","valid_start_time":"07.12.2026","valid_end_time":null,"title":"Peatus Hipodroom bussiliinidel nr 8, 26, 26A ja 41 alates 07.12.2026"},{"transport":"Buss","routes":"23, 35, 40, 67","stops":"","info":"<p>Ehitust&ouml;&ouml;de t&otilde;ttu suletakse peatus<\/p>\r\n<p><strong>Bussiliinid nr 23, 35, 40 ja 67 <a href=\"https:\/\/opinfo.tallinn.ee\/transpordifail\/1432773.png\">vaata skeemi<\/a><\/strong><\/p>\r\n<p>&nbsp;<\/p>\r\n<p>Vabandame!<\/p>","stop_codes":"","publication_start_time":"24.09.2026 10:00","publication_end_time":"31.03.2027 23:59","valid_start_time":"29.09.2026","valid_end_time":null,"title":"Kaarli puiesteel asuv peatus  Vabaduse väljak   on suletud"}]"#;
 
     #[test]
@@ -339,7 +439,7 @@ mod tests {
             ]
         );
         assert_eq!(first.period, "From 07.12.2026");
-        assert!(first.body.contains("linnast väljuval suunal"));
+        assert!(plain(&first.body).contains("linnast väljuval suunal"));
 
         let second = &notices[1];
         assert_eq!(
@@ -348,14 +448,18 @@ mod tests {
         );
         assert_eq!(
             second.body,
-            "Ehitustööde tõttu suletakse peatus\n\nBussiliinid nr 23, 35, 40 ja 67 vaata skeemi\n\nVabandame!"
-        );
-        assert_eq!(
-            second.links,
-            [(
-                "vaata skeemi".to_string(),
-                "https://opinfo.tallinn.ee/transpordifail/1432773.png".to_string()
-            )]
+            [
+                vec![text("Ehitustööde tõttu suletakse peatus")],
+                vec![
+                    bold("Bussiliinid nr 23, 35, 40 ja 67 "),
+                    Inline {
+                        text: "vaata skeemi".into(),
+                        bold: true,
+                        link: Some("https://opinfo.tallinn.ee/transpordifail/1432773.png".into()),
+                    },
+                ],
+                vec![text("Vabandame!")],
+            ]
         );
     }
 
@@ -397,8 +501,7 @@ mod tests {
                 title: "Trammiliiklus on häiritud".into(),
                 routes: vec![RouteType::Tram("5".into()), RouteType::Tram("6".into())],
                 period: "07.12.2026 14:10 – 07.12.2026 16:00".into(),
-                body: "Avarii tõttu".into(),
-                links: vec![],
+                body: vec![vec![text("Avarii tõttu")]],
             }]
         );
     }
@@ -408,6 +511,40 @@ mod tests {
         let now = at("07.12.2026 15:00");
         assert_eq!(parse("[]", NoticeKind::Disruption, now), Ok(vec![]));
         assert_eq!(parse("", NoticeKind::Disruption, now), Ok(vec![]));
+    }
+
+    #[test]
+    fn keeps_links_and_spacing_inside_the_text() {
+        assert_eq!(
+            html_to_paragraphs(
+                "<p>Vaata <a href=\"https://x.ee/a\">skeemi</a>, siis <a href='/local'>siia</a>.<br>Uus <a href=\"https://x.ee/b\"></a></p>"
+            ),
+            [
+                vec![
+                    text("Vaata "),
+                    Inline {
+                        link: Some("https://x.ee/a".into()),
+                        ..text("skeemi")
+                    },
+                    text(", siis siia."),
+                ],
+                vec![
+                    text("Uus "),
+                    Inline {
+                        link: Some("https://x.ee/b".into()),
+                        ..text("https://x.ee/b")
+                    },
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn drops_empty_paragraphs() {
+        assert_eq!(
+            html_to_paragraphs("<p>&nbsp;</p>\r\n<p> a  <strong> b </strong> c </p>"),
+            [vec![text("a "), bold("b "), text("c")]]
+        );
     }
 
     #[test]

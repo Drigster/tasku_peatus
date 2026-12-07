@@ -4,7 +4,7 @@ use crate::{
     components::{CARD_LAYER, Loader, prompt_button, route_badge, shadow_behind},
     utils::{
         self,
-        notices::{self, Notice, NoticeKind},
+        notices::{self, Inline, Notice, NoticeKind},
     },
 };
 
@@ -12,6 +12,11 @@ use crate::{
 const DISRUPTION_COLOR: Color = Color::from_rgb(0xe5, 0x39, 0x35);
 
 const MUTED_TEXT: Color = Color::from_rgb(90, 90, 90);
+
+/// The app's blue, from the theme's secondary colour.
+const LINK_COLOR: Color = Color::from_rgb(49, 161, 218);
+
+const BODY_FONT_SIZE: f32 = 14.0;
 
 #[derive(Clone, PartialEq)]
 enum Feed {
@@ -91,7 +96,7 @@ fn centred(child: Element) -> Element {
 }
 
 /// One notice: its headline, routes and dates; tapping it shows the full
-/// text and its links.
+/// text.
 #[derive(PartialEq)]
 struct NoticeCard {
     notice: Notice,
@@ -178,46 +183,54 @@ impl Component for NoticeCard {
                         .into_element()
                 }))
                 .maybe_child(open.then(|| {
-                    paragraph()
-                        .width(Size::Fill)
-                        .font_size(14.0)
-                        .span(notice.body.clone())
-                        .into_element()
-                }))
-                .maybe_child(open.then(|| {
                     rect()
                         .width(Size::Fill)
-                        .spacing(4.0)
-                        .children(notice.links.iter().map(|(text, url)| link(text, url)))
+                        .spacing(8.0)
+                        .children(notice.body.iter().map(|inlines| body_paragraph(inlines)))
                         .into_element()
                 })),
         )
     }
 }
 
-/// A link from a notice's text, opened in the browser.
-fn link(text: &str, url: &str) -> Element {
+/// One paragraph of a notice's text, its links tappable where they are in
+/// it.
+fn body_paragraph(inlines: &[Inline]) -> Element {
+    inlines
+        .iter()
+        .fold(
+            paragraph().width(Size::Fill).font_size(BODY_FONT_SIZE),
+            |paragraph, inline| {
+                let weight = if inline.bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                };
+                match &inline.link {
+                    Some(url) => paragraph.child(link(&inline.text, url, weight)),
+                    None => paragraph.span(Span::new(inline.text.clone()).font_weight(weight)),
+                }
+            },
+        )
+        .into_element()
+}
+
+/// A link inside a notice's text, opened in the browser. Its press doesn't
+/// reach the card, so the card stays open.
+fn link(text: &str, url: &str, weight: FontWeight) -> Element {
     let url = url.to_string();
     rect()
-        .horizontal()
-        .cross_align(Alignment::Center)
-        .spacing(6.0)
-        .padding((6.0, 0.0))
         .on_press(move |e: Event<PressEventData>| {
             e.stop_propagation();
             log::info!("Opened the notice link {url}");
             utils::open_url(&url);
         })
         .child(
-            SvgViewer::new(lucide::external_link())
-                .color(Color::from_rgb(49, 161, 218))
-                .width(Size::px(16.0))
-                .height(Size::px(16.0)),
-        )
-        .child(
             label()
-                .font_size(14.0)
-                .color(Color::from_rgb(49, 161, 218))
+                .font_size(BODY_FONT_SIZE)
+                .font_weight(weight)
+                .color(LINK_COLOR)
+                .text_decoration(TextDecoration::Underline)
                 .text(text.to_string()),
         )
         .into_element()
