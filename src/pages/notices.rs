@@ -8,7 +8,7 @@ use crate::{
     components::{Loader, card_shadow, prompt_button, route_badge},
     utils::{
         self,
-        notices::{self, Inline, Notice, NoticeKind},
+        notices::{self, Inline, Loaded, Notice, NoticeKind},
     },
 };
 
@@ -28,12 +28,12 @@ const OPEN_MS: u64 = 200;
 #[derive(Clone, PartialEq)]
 enum Feed {
     Loading,
-    Loaded(Vec<Notice>),
+    Loaded(Loaded),
     Failed(String),
 }
 
 /// Disruptions and announcements from transport.tallinn.ee, fetched fresh
-/// each time the tab opens.
+/// each time the tab opens, or the ones saved last time when offline.
 #[derive(PartialEq)]
 pub struct Notices;
 
@@ -45,10 +45,18 @@ impl Component for Notices {
             let mut feed = feed;
             feed.set(Feed::Loading);
             spawn(async move {
-                match blocking::unblock(notices::fetch).await {
-                    Ok(found) => {
-                        log::info!("Loaded {} notices", found.len());
-                        feed.set(Feed::Loaded(found));
+                match blocking::unblock(notices::load).await {
+                    Ok(loaded) => {
+                        log::info!(
+                            "Loaded {} notices{}",
+                            loaded.notices.len(),
+                            if loaded.saved_at.is_some() {
+                                " (saved copy)"
+                            } else {
+                                ""
+                            }
+                        );
+                        feed.set(Feed::Loaded(loaded));
                     }
                     Err(e) => {
                         log::warn!("Could not load notices: {e}");
@@ -74,24 +82,35 @@ impl Component for Notices {
                     ))
                     .into_element(),
             ),
-            Feed::Loaded(found) if found.is_empty() => centred(
-                label()
-                    .color(Color::WHITE)
-                    .text("No announcements right now.")
-                    .into_element(),
-            ),
-            Feed::Loaded(found) => ScrollView::new()
-                .width(Size::Fill)
-                .height(Size::Fill)
-                .child(rect().width(Size::Fill).padding(8.0).spacing(8.0).children(
-                    found.iter().map(|notice| {
-                        NoticeCard {
-                            notice: notice.clone(),
-                        }
+            Feed::Loaded(loaded) => {
+                let list = if loaded.notices.is_empty() {
+                    centred(
+                        label()
+                            .color(Color::WHITE)
+                            .text("No announcements right now.")
+                            .into_element(),
+                    )
+                } else {
+                    ScrollView::new()
+                        .width(Size::Fill)
+                        .height(Size::Fill)
+                        .child(rect().width(Size::Fill).padding(8.0).spacing(8.0).children(
+                            loaded.notices.iter().map(|notice| {
+                                NoticeCard {
+                                    notice: notice.clone(),
+                                }
+                                .into_element()
+                            }),
+                        ))
                         .into_element()
-                    }),
-                ))
-                .into_element(),
+                };
+                rect()
+                    .width(Size::Fill)
+                    .height(Size::Fill)
+                    .content(Content::Flex)
+                    .child(rect().width(Size::Fill).height(Size::flex(1.0)).child(list))
+                    .into_element()
+            }
         };
 
         rect().width(Size::Fill).height(Size::Fill).child(content)

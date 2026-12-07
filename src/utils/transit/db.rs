@@ -35,7 +35,7 @@ use crate::utils::{
 /// for it. An older database is migrated when no step from its version is a
 /// [`Step::Rebuild`]; otherwise, or when it is newer, it is emptied and
 /// rebuilt, and the next start downloads both feeds again.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Changes a database from one schema version to the next, in the
 /// transaction that checks the version.
@@ -63,7 +63,8 @@ enum Step {
 
 /// One step per schema version after the first: entry `i` takes a database
 /// from version `i + 1` to `i + 2`.
-const MIGRATIONS: [Step; SCHEMA_VERSION as usize - 1] = [Step::Keep(add_stop_sisters)];
+const MIGRATIONS: [Step; SCHEMA_VERSION as usize - 1] =
+    [Step::Keep(add_stop_sisters), Step::Keep(add_notice_feeds)];
 
 /// Version 2: stop sisters, worked out from the data already there.
 fn add_stop_sisters(tx: &Transaction) -> rusqlite::Result<()> {
@@ -75,6 +76,21 @@ fn add_stop_sisters(tx: &Transaction) -> rusqlite::Result<()> {
     )?;
     sisters::refresh_sisters(tx)
 }
+
+/// Version 3: the last announcements and disruptions downloaded, empty until
+/// the Notices tab is next opened online.
+fn add_notice_feeds(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(NOTICE_FEEDS)
+}
+
+/// The notice feeds as downloaded, so the Notices tab works offline.
+const NOTICE_FEEDS: &str = "
+CREATE TABLE notice_feeds (
+    feed TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+";
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -133,7 +149,8 @@ CREATE TABLE stop_times (
 ";
 
 /// Every table [`SCHEMA`] creates, and any a previous version did.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 9] = [
+    "notice_feeds",
     "meta",
     "stops",
     "stop_sisters",
@@ -289,7 +306,8 @@ fn recreate(tx: &Transaction) -> rusqlite::Result<()> {
     for table in TABLES {
         tx.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
     }
-    tx.execute_batch(SCHEMA)
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(NOTICE_FEEDS)
 }
 
 /// What opening a database of an older or newer version means for the user.
@@ -382,6 +400,34 @@ pub fn replace_feed(
         params![feed.name(), Utc::now().timestamp()],
     )?;
     tx.commit()
+}
+
+/// Saves the notice feeds just downloaded, as (name, body), replacing the
+/// ones saved before.
+pub fn save_notice_feeds(conn: &mut Connection, feeds: &[(&str, &str)]) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let now = Utc::now().timestamp();
+    for (feed, body) in feeds {
+        tx.execute(
+            "INSERT OR REPLACE INTO notice_feeds (feed, body, fetched_at) VALUES (?1, ?2, ?3)",
+            params![feed, body, now],
+        )?;
+    }
+    tx.commit()
+}
+
+/// A saved notice feed's body and when it was downloaded, if it ever was.
+pub fn notice_feed(
+    conn: &Connection,
+    feed: &str,
+) -> rusqlite::Result<Option<(String, DateTime<Utc>)>> {
+    conn.query_row(
+        "SELECT body, fetched_at FROM notice_feeds WHERE feed = ?1",
+        [feed],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    )
+    .optional()
+    .map(|found| found.and_then(|(body, at)| DateTime::from_timestamp(at, 0).map(|at| (body, at))))
 }
 
 /// Served stops within `radius_meters` of a point, nearest first.
@@ -1187,7 +1233,8 @@ mod tests {
                 include_str!("../../../testdata/routes.txt").to_string(),
             )
             .unwrap();
-            conn.execute_batch("DROP TABLE stop_sisters").unwrap();
+            conn.execute_batch("DROP TABLE stop_sisters; DROP TABLE notice_feeds")
+                .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
             cached_at(&conn, Feed::Routes).unwrap()
         };
@@ -1209,6 +1256,54 @@ mod tests {
         let viru = stops_by_id(&conn, &["10001-1".to_string()], None).unwrap();
         assert_eq!(viru[0].sister_id.as_deref(), Some("10001-2"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_2_database_gets_the_notice_feeds_keeping_its_data() {
+        let dir = std::env::temp_dir().join(format!("tasku_db_notices_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("timetables.sqlite");
+
+        // Version 2 was version 3 without notice_feeds.
+        let imported_at = {
+            let mut conn = open(&file).unwrap();
+            replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
+            conn.execute_batch("DROP TABLE notice_feeds").unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            cached_at(&conn, Feed::Stops).unwrap()
+        };
+        assert!(imported_at.is_some());
+        assert_eq!(upgrade(&file).unwrap(), Upgrade::Silent);
+
+        let mut conn = open(&file).unwrap();
+        assert_eq!(cached_at(&conn, Feed::Stops).unwrap(), imported_at);
+        assert_eq!(notice_feed(&conn, "announcements").unwrap(), None);
+        save_notice_feeds(&mut conn, &[("announcements", "[]")]).unwrap();
+        assert_eq!(
+            notice_feed(&conn, "announcements").unwrap().unwrap().0,
+            "[]"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_notice_feeds_replaces_the_previous_ones() {
+        let mut conn = open_in_memory().unwrap();
+        save_notice_feeds(
+            &mut conn,
+            &[("interruptions", "[1]"), ("announcements", "[2]")],
+        )
+        .unwrap();
+        save_notice_feeds(&mut conn, &[("interruptions", "[3]")]).unwrap();
+        assert_eq!(
+            notice_feed(&conn, "interruptions").unwrap().unwrap().0,
+            "[3]"
+        );
+        assert_eq!(
+            notice_feed(&conn, "announcements").unwrap().unwrap().0,
+            "[2]"
+        );
     }
 
     fn nothing(_: &Transaction) -> rusqlite::Result<()> {

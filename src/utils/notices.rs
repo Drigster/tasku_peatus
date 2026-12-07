@@ -15,14 +15,17 @@
 //! Both carry an HTML `info` body and a `publication_start_time` /
 //! `publication_end_time` window (`dd.mm.yyyy HH:MM`, Tallinn time) outside
 //! which the site doesn't show them.
+//!
+//! Both bodies are saved in the timetable database as downloaded, and parsed
+//! again when shown, so the tab works offline with the last ones fetched.
 
 use std::{sync::LazyLock, time::Duration};
 
-use chrono::{Local, NaiveDateTime};
+use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::utils::transit::parsers::routes::RouteType;
+use crate::utils::transit::{db, parsers::routes::RouteType};
 
 const ANNOUNCEMENTS_URL: &str = "https://transport.tallinn.ee/announcements.json";
 const INTERRUPTIONS_URL: &str = "https://transport.tallinn.ee/interruptions.json";
@@ -74,17 +77,92 @@ struct RawNotice {
     end_time: Option<String>,
 }
 
-/// Fetches both feeds: disruptions first, then announcements, each in feed
-/// order, leaving out those outside their publication window.
-pub fn fetch() -> Result<Vec<Notice>, String> {
+/// The notices to show, and whether they're a saved copy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    /// Disruptions first, then announcements, each in feed order, leaving
+    /// out those outside their publication window.
+    pub notices: Vec<Notice>,
+    /// When the shown notices were downloaded, if the server couldn't be
+    /// reached and they're the copy saved then.
+    pub saved_at: Option<DateTime<Local>>,
+}
+
+/// Names of the feeds in the database.
+const INTERRUPTIONS_FEED: &str = "interruptions";
+const ANNOUNCEMENTS_FEED: &str = "announcements";
+
+/// Downloads both feeds and saves them; without the server, falls back to
+/// the copy saved last time.
+pub fn load() -> Result<Loaded, String> {
     let now = Local::now().naive_local();
-    let mut notices = parse(&get(INTERRUPTIONS_URL)?, NoticeKind::Disruption, now)?;
-    notices.extend(parse(
-        &get(ANNOUNCEMENTS_URL)?,
-        NoticeKind::Announcement,
-        now,
-    )?);
+    let downloaded = get(INTERRUPTIONS_URL).and_then(|interruptions| {
+        let announcements = get(ANNOUNCEMENTS_URL)?;
+        let notices = to_notices(&interruptions, &announcements, now)?;
+        Ok((interruptions, announcements, notices))
+    });
+    let error = match downloaded {
+        Ok((interruptions, announcements, notices)) => {
+            // Saved on its own thread: a timetable import holds the database
+            // for a while, and the notices needn't wait for it.
+            std::thread::spawn(move || {
+                if let Err(e) = save(&interruptions, &announcements) {
+                    log::warn!("Could not save the notices: {e}");
+                }
+            });
+            return Ok(Loaded {
+                notices,
+                saved_at: None,
+            });
+        }
+        Err(e) => e,
+    };
+    match saved() {
+        Ok(Some((interruptions, announcements, saved_at))) => {
+            log::warn!("Could not download the notices, showing the saved ones: {error}");
+            Ok(Loaded {
+                notices: to_notices(&interruptions, &announcements, now)?,
+                saved_at: Some(saved_at.with_timezone(&Local)),
+            })
+        }
+        Ok(None) => Err(error),
+        Err(e) => Err(format!("{error}; no saved copy: {e}")),
+    }
+}
+
+fn to_notices(
+    interruptions: &str,
+    announcements: &str,
+    now: NaiveDateTime,
+) -> Result<Vec<Notice>, String> {
+    let mut notices = parse(interruptions, NoticeKind::Disruption, now)?;
+    notices.extend(parse(announcements, NoticeKind::Announcement, now)?);
     Ok(notices)
+}
+
+fn save(interruptions: &str, announcements: &str) -> Result<(), String> {
+    let mut conn = db::open_reader(&db::path()).map_err(|e| e.to_string())?;
+    db::save_notice_feeds(
+        &mut conn,
+        &[
+            (INTERRUPTIONS_FEED, interruptions),
+            (ANNOUNCEMENTS_FEED, announcements),
+        ],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Both saved feeds and when the older of them was downloaded, if both are
+/// saved.
+fn saved() -> Result<Option<(String, String, DateTime<Utc>)>, String> {
+    let conn = db::open_reader(&db::path()).map_err(|e| e.to_string())?;
+    let interruptions = db::notice_feed(&conn, INTERRUPTIONS_FEED).map_err(|e| e.to_string())?;
+    let announcements = db::notice_feed(&conn, ANNOUNCEMENTS_FEED).map_err(|e| e.to_string())?;
+    Ok(interruptions
+        .zip(announcements)
+        .map(|((interruptions, i_at), (announcements, a_at))| {
+            (interruptions, announcements, i_at.min(a_at))
+        }))
 }
 
 fn get(url: &str) -> Result<String, String> {
