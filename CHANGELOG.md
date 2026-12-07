@@ -6,6 +6,13 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-07
+
+### Changed
+
+- **New app icon:** a digital departure board peeking out of a pocket. It is used on
+  Android and as the desktop window icon.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added
