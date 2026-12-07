@@ -1,4 +1,8 @@
-use freya::{icons::lucide, prelude::*};
+use freya::{
+    animation::{AnimNum, Ease, OnCreation, use_animation},
+    icons::lucide,
+    prelude::*,
+};
 
 use crate::{
     components::{Loader, card_shadow, prompt_button, route_badge},
@@ -17,6 +21,9 @@ const MUTED_TEXT: Color = Color::from_rgb(90, 90, 90);
 const LINK_COLOR: Color = Color::from_rgb(49, 161, 218);
 
 const BODY_FONT_SIZE: f32 = 14.0;
+
+/// How long a card takes to open or close, as long as a stop's.
+const OPEN_MS: u64 = 200;
 
 #[derive(Clone, PartialEq)]
 enum Feed {
@@ -95,8 +102,8 @@ fn centred(child: Element) -> Element {
     rect().expanded().center().child(child).into_element()
 }
 
-/// One notice: its headline, routes and dates; tapping it shows the full
-/// text.
+/// One notice: its headline, routes and dates; tapping it slides open the
+/// full text.
 #[derive(PartialEq)]
 struct NoticeCard {
     notice: Notice,
@@ -106,12 +113,37 @@ impl Component for NoticeCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let mut expanded = use_state(|| false);
+        // The body's natural height, measured once it's laid out, so it can
+        // slide open to it.
+        let mut body_height = use_state(|| 0.0f32);
+        let mut animation = use_animation(|conf| {
+            conf.on_creation(OnCreation::Nothing);
+            (
+                AnimNum::new(0., 1.).ease(Ease::InOut).time(OPEN_MS),
+                AnimNum::new(0., 90.).ease(Ease::InOut).time(OPEN_MS),
+            )
+        });
+        use_side_effect(move || {
+            let open = animation.peek().0.value();
+            if expanded() {
+                if open != 1.0 && !*animation.is_running().read() {
+                    animation.start();
+                }
+            } else if open != 0.0 && !*animation.is_running().read() {
+                animation.reverse();
+            }
+        });
+        let (open, rotation) = {
+            let values = animation.read();
+            (values.0.value(), values.1.value())
+        };
+
         let (primary, text_primary) = {
             let theme = theme.read();
             (theme.colors.primary, theme.colors.text_primary)
         };
         let notice = &self.notice;
-        let open = expanded() && !notice.body.is_empty();
+        let expandable = !notice.body.is_empty();
         let title = notice.title.clone();
 
         let kind_label = match notice.kind {
@@ -126,70 +158,106 @@ impl Component for NoticeCard {
         rect()
             .width(Size::Fill)
             .padding(12.0)
-            .spacing(8.0)
             .corner_radius(6.0)
             .shadow(card_shadow())
             .background(primary)
             .color(text_primary)
-            .on_press(move |_| {
-                expanded.toggle();
-                log::info!(
-                    "{} the notice \"{title}\"",
-                    if expanded() { "Opened" } else { "Closed" }
-                );
+            .maybe(expandable, |card| {
+                card.on_press(move |_| {
+                    expanded.toggle();
+                    log::info!(
+                        "{} the notice \"{title}\"",
+                        if expanded() { "Opened" } else { "Closed" }
+                    );
+                })
             })
             .child(
                 rect()
                     .width(Size::Fill)
-                    .horizontal()
-                    .cross_align(Alignment::Center)
-                    .spacing(6.0)
-                    .child(
-                        SvgViewer::new(match notice.kind {
-                            NoticeKind::Disruption => lucide::triangle_alert(),
-                            NoticeKind::Announcement => lucide::bell(),
-                        })
-                        .color(match notice.kind {
-                            NoticeKind::Disruption => DISRUPTION_COLOR,
-                            NoticeKind::Announcement => MUTED_TEXT,
-                        })
-                        .width(Size::px(16.0))
-                        .height(Size::px(16.0)),
-                    )
-                    .child(label().font_size(13.0).color(MUTED_TEXT).text(
-                        if notice.period.is_empty() {
-                            kind_label.to_string()
-                        } else {
-                            format!("{kind_label} · {}", notice.period)
-                        },
-                    )),
-            )
-            .child(
-                paragraph()
-                    .width(Size::Fill)
-                    .font_size(16.0)
-                    .font_weight(FontWeight::MEDIUM)
-                    .span(notice.title.clone()),
-            )
-            .maybe_child((!notice.routes.is_empty()).then(|| {
-                rect()
-                    .width(Size::Fill)
-                    .horizontal()
-                    .content(Content::wrap_spacing(4.0))
-                    .spacing(4.0)
-                    .children(
-                        notice
-                            .routes
-                            .iter()
-                            .map(|route| route_badge(route, text_primary)),
-                    )
-                    .into_element()
-            }))
-            .maybe_child(open.then(|| {
-                rect()
-                    .width(Size::Fill)
                     .spacing(8.0)
-                    .children(notice.body.iter().map(|inlines| body_paragraph(inlines)))
+                    .child(
+                        rect()
+                            .width(Size::Fill)
+                            .horizontal()
+                            .content(Content::Flex)
+                            .cross_align(Alignment::Center)
+                            .spacing(6.0)
+                            .child(
+                                SvgViewer::new(match notice.kind {
+                                    NoticeKind::Disruption => lucide::triangle_alert(),
+                                    NoticeKind::Announcement => lucide::bell(),
+                                })
+                                .color(match notice.kind {
+                                    NoticeKind::Disruption => DISRUPTION_COLOR,
+                                    NoticeKind::Announcement => MUTED_TEXT,
+                                })
+                                .width(Size::px(16.0))
+                                .height(Size::px(16.0)),
+                            )
+                            .child(
+                                label()
+                                    .width(Size::flex(1.0))
+                                    .font_size(13.0)
+                                    .color(MUTED_TEXT)
+                                    .max_lines(1)
+                                    .text(if notice.period.is_empty() {
+                                        kind_label.to_string()
+                                    } else {
+                                        format!("{kind_label} · {}", notice.period)
+                                    }),
+                            )
+                            // Shows the card opens; turns down when it's open.
+                            .maybe_child(expandable.then(|| {
+                                SvgViewer::new(lucide::chevron_right())
+                                    .color(MUTED_TEXT)
+                                    .rotation(rotation)
+                                    .width(Size::px(20.0))
+                                    .height(Size::px(20.0))
+                                    .into_element()
+                            })),
+                    )
+                    .child(
+                        paragraph()
+                            .width(Size::Fill)
+                            .font_size(16.0)
+                            .font_weight(FontWeight::MEDIUM)
+                            .span(notice.title.clone()),
+                    )
+                    .maybe_child((!notice.routes.is_empty()).then(|| {
+                        rect()
+                            .width(Size::Fill)
+                            .horizontal()
+                            .content(Content::wrap_spacing(4.0))
+                            .spacing(4.0)
+                            .children(
+                                notice
+                                    .routes
+                                    .iter()
+                                    .map(|route| route_badge(route, text_primary)),
+                            )
+                            .into_element()
+                    })),
+            )
+            // Kept while it closes, then dropped. Clipped to the part opened
+            // so far; its gap above is inside it, so it opens from nothing.
+            .maybe_child((expandable && (expanded() || open > 0.0)).then(|| {
+                rect()
+                    .width(Size::Fill)
+                    .height(Size::px(*body_height.read() * open))
+                    .overflow(Overflow::Clip)
+                    .child(
+                        rect()
+                            .width(Size::Fill)
+                            .padding((8.0, 0.0, 0.0, 0.0))
+                            .spacing(8.0)
+                            .on_sized(move |e: Event<SizedEventData>| {
+                                let height = e.area.height();
+                                if *body_height.peek() != height {
+                                    body_height.set(height);
+                                }
+                            })
+                            .children(notice.body.iter().map(|inlines| body_paragraph(inlines))),
+                    )
                     .into_element()
             }))
     }
