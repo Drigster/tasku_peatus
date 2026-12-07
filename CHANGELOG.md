@@ -6,6 +6,27 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-07
+
+### Added
+
+- **Notices tab:** announcements and disruptions from transport.tallinn.ee. Tap a card to
+  read the full text; links in it open in the browser.
+- **Disruptions stand out:** current disruptions are shown in red at the top of the list.
+  While one is on, the Notices tab's bell turns into a red warning triangle, and departure
+  rows of the routes it names get a warning after their destination.
+- **Unread count:** the Notices tab shows how many notices you haven't seen. Opening the tab
+  marks them read, and the ones that were new get a **New** tag.
+- **Notices offline:** notices are saved and shown when there's no connection. Ones the site
+  stops listing stay under **Earlier** for at least a week.
+- **Offline prompt:** a card above the bottom bar says when the app is offline. **Hide**
+  shrinks it to one line; tap the line to see the card again.
+
+### Changed
+
+- The timetable database is migrated to a new version on first start. Timetables are kept,
+  and nothing is downloaded again.
+
 ## [0.7.1] - 2026-12-04
 
 ### Added
