@@ -6,3 +6,5 @@ pub use logs::*;
 pub use search::*;
 mod timetable;
 pub use timetable::*;
+mod notices;
+pub use notices::*;

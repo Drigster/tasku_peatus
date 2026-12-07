@@ -44,6 +44,7 @@ impl Component for AppLayout {
             Route::Timetable => "Timetable",
             Route::Favourites => "Favourites",
             Route::Search => "Search",
+            Route::Notices => "Announcements",
             Route::Logs => "Logs",
         };
 
@@ -110,7 +111,7 @@ impl Component for AppLayout {
                     .child(Outlet::<Route>::new()),
             )
             // The logs page is reached from the top bar and left with its
-            // back arrow; the tabs are for the two stop lists.
+            // back arrow; the tabs are for the stop lists and the notices.
             .maybe_child((!on_logs).then(|| {
                 rect()
                     .width(Size::Fill)
@@ -141,6 +142,13 @@ impl Component for AppLayout {
                         lucide::search(),
                         "Search",
                         Route::Search,
+                        &route,
+                        title_color,
+                    ))
+                    .child(tab(
+                        lucide::bell(),
+                        "Notices",
+                        Route::Notices,
                         &route,
                         title_color,
                     ))
