@@ -1,3 +1,5 @@
+<img src="src/assets/logo.svg" width="96" align="right" alt="Tasku Peatus logo">
+
 # Tasku Peatus
 
 Upcoming public transport departures from the stops around you in Tallinn, built with

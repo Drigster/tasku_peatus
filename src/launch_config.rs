@@ -78,7 +78,8 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
                 .with_root_context(radio_station)
                 .with_size(420.0, 900.0)
                 .with_custom_scale_factor(if cfg!(feature = "scaled") { 2.375 } else { 1.0 })
-                .with_decorations(false),
+                .with_decorations(false)
+                .with_icon(LaunchConfig::window_icon(include_bytes!("assets/logo.png"))),
         )
 }
 
