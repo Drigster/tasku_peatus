@@ -1,3 +1,5 @@
+mod custom_location;
+pub use custom_location::*;
 mod favourites;
 pub use favourites::*;
 mod logs;

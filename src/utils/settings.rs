@@ -28,6 +28,10 @@ pub struct Settings {
     pub developer_mode: bool,
     /// See [`Settings::detailed_log`].
     pub log_details: bool,
+    /// See [`Settings::fixed_location`].
+    pub fixed_place: Option<FixedPlace>,
+    /// The `(lat, lon)` of [`FixedPlace::Custom`], kept while another is used.
+    pub custom_location: Option<(f64, f64)>,
     /// See [`Settings::shows_stop_ids`].
     pub stop_ids: bool,
 }
@@ -37,6 +41,20 @@ impl Settings {
     /// mode, where it can be switched off.
     pub fn detailed_log(&self) -> bool {
         self.developer_mode && self.log_details
+    }
+
+    /// The `(lat, lon)` to use instead of the phone's location. Only in
+    /// developer mode.
+    pub fn fixed_location(&self) -> Option<(f64, f64)> {
+        match self.fixed_place.filter(|_| self.developer_mode)? {
+            FixedPlace::Custom => self.custom_location,
+            FixedPlace::Viru => Some((59.43655, 24.75305)),
+            FixedPlace::BaltiJaam => Some((59.4403, 24.7370)),
+            FixedPlace::Ulemiste => Some((59.42080, 24.79947)),
+            FixedPlace::VaikeOismae => Some((59.41250, 24.63880)),
+            FixedPlace::Nomme => Some((59.38790, 24.68360)),
+            FixedPlace::Tartu => Some((58.37800, 26.72900)),
+        }
     }
 
     /// Whether stops show their stop id and SIRI id. Only in developer mode.
@@ -55,6 +73,8 @@ impl Default for Settings {
             check_updates: true,
             developer_mode: false,
             log_details: false,
+            fixed_place: None,
+            custom_location: None,
             stop_ids: false,
         }
     }
@@ -117,6 +137,45 @@ impl ShownTransport {
             RouteType::Tram(_) => self.trams,
             RouteType::Trol(_) => self.trolleybuses,
             _ => self.buses,
+        }
+    }
+}
+
+/// A place to pretend to be at, to try the app out there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixedPlace {
+    Viru,
+    BaltiJaam,
+    Ulemiste,
+    VaikeOismae,
+    Nomme,
+    /// Far from every stop.
+    Tartu,
+    /// The coordinates in [`Settings::custom_location`].
+    Custom,
+}
+
+impl FixedPlace {
+    /// Those that need no coordinates from the user.
+    pub const KNOWN: [Self; 6] = [
+        Self::Viru,
+        Self::BaltiJaam,
+        Self::Ulemiste,
+        Self::VaikeOismae,
+        Self::Nomme,
+        Self::Tartu,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Viru => "Viru",
+            Self::BaltiJaam => "Balti jaam",
+            Self::Ulemiste => "Ülemiste",
+            Self::VaikeOismae => "Väike-Õismäe",
+            Self::Nomme => "Nõmme",
+            Self::Tartu => "Tartu (no stops)",
+            Self::Custom => "Custom",
         }
     }
 }
@@ -265,6 +324,8 @@ mod tests {
                 check_updates: false,
                 developer_mode: true,
                 log_details: true,
+                fixed_place: Some(FixedPlace::Custom),
+                custom_location: Some((59.437, 24.7536)),
                 stop_ids: true,
             };
             save_to(&path, &settings).unwrap();
@@ -295,14 +356,22 @@ mod tests {
     }
 
     #[test]
-    fn stop_ids_show_only_in_developer_mode() {
-        let settings = |developer_mode| Settings {
-            developer_mode,
+    fn developer_settings_do_nothing_outside_developer_mode() {
+        let mut settings = Settings {
+            developer_mode: true,
+            fixed_place: Some(FixedPlace::Nomme),
             stop_ids: true,
             ..Settings::default()
         };
-        assert!(settings(true).shows_stop_ids());
-        assert!(!settings(false).shows_stop_ids());
+        assert_eq!(settings.fixed_location(), Some((59.38790, 24.68360)));
+        assert!(settings.shows_stop_ids());
+        settings.fixed_place = Some(FixedPlace::Custom);
+        assert_eq!(settings.fixed_location(), None, "no coordinates yet");
+        settings.custom_location = Some((59.437, 24.7536));
+        assert_eq!(settings.fixed_location(), Some((59.437, 24.7536)));
+        settings.developer_mode = false;
+        assert_eq!(settings.fixed_location(), None);
+        assert!(!settings.shows_stop_ids());
     }
 
     #[test]

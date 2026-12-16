@@ -60,12 +60,12 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
             while let Some(channel_data) = state_rx.next().await {
                 match channel_data {
                     ChannelSend::LocationUpdate(location) => {
-                        let moved = has_moved(radio_station.read().location, location);
+                        let moved = has_moved(radio_station.read().device_location, location);
 
                         if moved {
                             radio_station
                                 .write_channel(DataChannel::LocationUpdate)
-                                .location = Some(location);
+                                .device_location = Some(location);
                         }
                     }
                     ChannelSend::LocationEnabledUpdate(enabled) => {
@@ -127,6 +127,10 @@ pub struct Data {
     pub transit_data: TransitData,
 
     pub is_location_enabled: bool,
+    /// Where the device is.
+    pub device_location: Option<(f64, f64)>,
+    /// Where the app takes the user to be: the device's location, or the fixed
+    /// one set in developer mode.
     pub location: Option<(f64, f64)>,
 
     /// Favourite stop ids, in the order they were added.

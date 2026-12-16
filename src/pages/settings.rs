@@ -5,14 +5,18 @@ use freya::{
     icons::lucide,
     prelude::*,
     radio::{RadioSliceMut, use_radio},
+    router::RouterContext,
 };
 
 use crate::{
+    app::Route,
     components::{BottomSheet, ListCard, list_option_row, list_row, list_toggle_row},
     launch_config::{Data, DataChannel, TimetableDownload},
     utils::{
         log_file,
-        settings::{self, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage},
+        settings::{
+            self, FixedPlace, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage,
+        },
         text_utils::short_date_time,
         transit::db,
     },
@@ -21,7 +25,10 @@ use crate::{
 type SettingsSlice = RadioSliceMut<Data, settings::Settings, DataChannel>;
 
 /// Changes the settings, puts them into effect and saves them.
-fn change_settings(settings: &SettingsSlice, change: impl FnOnce(&mut settings::Settings)) {
+pub(crate) fn change_settings(
+    settings: &SettingsSlice,
+    change: impl FnOnce(&mut settings::Settings),
+) {
     let mut settings = settings.clone();
     let mut updated = settings.peek().clone();
     change(&mut updated);
@@ -127,6 +134,30 @@ impl Setting {
             options,
             many: true,
         }
+    }
+
+    /// The place to pretend to be at.
+    fn fixed_location(settings: &SettingsSlice) -> Self {
+        let mut places = vec![None];
+        places.extend(FixedPlace::KNOWN.map(Some));
+        let mut setting = Self::new(
+            settings,
+            lucide::map_pinned(),
+            "Fixed location",
+            &places,
+            |place| place.map_or("Off", FixedPlace::name),
+            |s| s.fixed_place,
+            |s, place| s.fixed_place = place,
+        );
+        // Used once its coordinates are entered, also to change them.
+        setting.options.push(SettingOption {
+            name: FixedPlace::Custom.name(),
+            selected: settings.read().fixed_place == Some(FixedPlace::Custom),
+            select: Rc::new(|| {
+                RouterContext::get().push(Route::CustomLocation);
+            }),
+        });
+        setting
     }
 
     /// The selected option, or options.
@@ -247,6 +278,7 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
                     |s| s.stop_ids,
                     |s, on| s.stop_ids = on,
                 ),
+                Setting::fixed_location(settings),
             ],
         ));
     }

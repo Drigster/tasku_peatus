@@ -714,15 +714,18 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let current_favourites = favourites.read().clone();
         let current_opened = opened.read().clone();
         if current.is_none() && current_favourites.is_empty() && current_opened.is_empty() {
-            // The last favourite was removed or search result closed with no
-            // location to look up.
+            // The last favourite was removed, the last search result closed or
+            // a fixed location switched off, with no location to look up.
             let mut state = state.clone();
-            if !state.favourite_stops.peek().is_empty() {
-                state.favourite_stops.set(Vec::new());
+            if state.last.borrow_mut().take().is_none() {
+                return;
             }
-            if !state.opened_stops.peek().is_empty() {
-                state.opened_stops.set(Vec::new());
-            }
+            // One still running isn't wanted any more.
+            state.latest.fetch_add(1, Ordering::Relaxed);
+            state.pending.borrow_mut().take();
+            state.favourite_stops.set_if_modified(Vec::new());
+            state.opened_stops.set_if_modified(Vec::new());
+            state.stops_radius.set_if_modified(Vec::new());
             return;
         }
         let clock = ServiceClock::now();
