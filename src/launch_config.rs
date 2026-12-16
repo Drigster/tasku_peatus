@@ -167,6 +167,10 @@ pub struct Data {
     /// How the download started on the settings page is going.
     pub timetable_download: TimetableDownload,
 
+    /// The earlier session whose log the logs page shows, or `None` for this
+    /// session's.
+    pub shown_log: Option<std::path::PathBuf>,
+
     /// The notices last loaded, for the unread count on the Notices tab.
     /// `None` until they first load.
     pub notices: Option<Vec<crate::utils::notices::Notice>>,
@@ -195,6 +199,7 @@ pub enum DataChannel {
     NoticesUpdate,
     SettingsUpdate,
     TimetableDownloadUpdate,
+    ShownLogUpdate,
 }
 
 impl RadioChannel<Data> for DataChannel {}

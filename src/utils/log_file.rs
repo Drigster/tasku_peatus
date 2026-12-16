@@ -18,7 +18,7 @@ use std::{
     },
 };
 
-use chrono::Local;
+use chrono::{Local, NaiveDateTime};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::utils::preferences::app_cache_dir;
@@ -73,23 +73,58 @@ fn new_session_path(dir: &Path) -> PathBuf {
     dir.join(format!("{SESSION_PREFIX}{name}{SESSION_EXTENSION}"))
 }
 
-/// Deletes the oldest sessions' files in `dir` so that, with the one about to
-/// start, at most `kept` sessions remain.
-fn prune_sessions(dir: &Path, kept: usize) {
+/// The sessions' files in `dir`, oldest first.
+fn session_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
     let mut sessions: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with(SESSION_PREFIX) && name.ends_with(SESSION_EXTENSION)
-                })
-        })
+        .filter(|path| session_name(path).is_some())
         .collect();
     sessions.sort();
+    sessions
+}
+
+/// The part of a session's file name that says when it started.
+fn session_name(path: &Path) -> Option<&str> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix(SESSION_PREFIX)?
+        .strip_suffix(SESSION_EXTENSION)
+}
+
+/// A session before this one whose log is still kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    pub path: PathBuf,
+    /// Local time.
+    pub started: NaiveDateTime,
+}
+
+/// The sessions before this one, newest first. Blocking.
+pub fn earlier_sessions() -> Vec<Session> {
+    earlier_sessions_in(&logs_dir(), SESSION_PATH.get().map(PathBuf::as_path))
+}
+
+fn earlier_sessions_in(dir: &Path, current: Option<&Path>) -> Vec<Session> {
+    session_files(dir)
+        .into_iter()
+        .rev()
+        .filter(|path| Some(path.as_path()) != current)
+        .filter_map(|path| {
+            let started =
+                NaiveDateTime::parse_from_str(session_name(&path)?, "%Y-%m-%d_%H-%M-%S%.3f")
+                    .ok()?;
+            Some(Session { path, started })
+        })
+        .collect()
+}
+
+/// Deletes the oldest sessions' files in `dir` so that, with the one about to
+/// start, at most `kept` sessions remain.
+fn prune_sessions(dir: &Path, kept: usize) {
+    let sessions = session_files(dir);
     let excess = sessions.len().saturating_sub(kept.saturating_sub(1));
     for path in &sessions[..excess] {
         let _ = fs::remove_file(old_path(path));
@@ -230,10 +265,10 @@ pub fn init(platform: Box<dyn Log>, platform_filter: LevelFilter) {
     }
 }
 
-/// The last `max_bytes` of this session's log, cut at a line start.
-/// Blocking.
-pub fn read_tail(max_bytes: u64) -> io::Result<String> {
-    match SESSION_PATH.get() {
+/// The last `max_bytes` of the log in `session`, or of this session's, cut at
+/// a line start. Blocking.
+pub fn read_tail(session: Option<&Path>, max_bytes: u64) -> io::Result<String> {
+    match session.or(SESSION_PATH.get().map(PathBuf::as_path)) {
         Some(path) => read_tail_of(path, max_bytes),
         None => Err(io::Error::other("logging to a file isn't set up")),
     }
@@ -381,5 +416,23 @@ mod tests {
     fn a_missing_log_reads_as_empty() {
         let path = temp_log("missing");
         assert_eq!(read_tail_of(&path, 1000).unwrap(), "");
+    }
+
+    #[test]
+    fn earlier_sessions_are_listed_newest_first_without_the_current_one() {
+        let dir = temp_log("earlier").parent().unwrap().to_path_buf();
+        let file = |day: u32| dir.join(format!("session-2026-12-{day:02}_10-00-00.250.log"));
+        for day in [4, 6, 5] {
+            fs::write(file(day), "").unwrap();
+        }
+        fs::write(dir.join("session-2026-12-04_10-00-00.250.log.old"), "").unwrap();
+        fs::write(dir.join("other.log"), "").unwrap();
+        let sessions = earlier_sessions_in(&dir, Some(&file(6)));
+        let paths: Vec<_> = sessions.iter().map(|session| &session.path).collect();
+        assert_eq!(paths, [&file(5), &file(4)]);
+        assert_eq!(
+            sessions[0].started.format("%d %H:%M").to_string(),
+            "05 10:00"
+        );
     }
 }

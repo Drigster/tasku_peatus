@@ -81,7 +81,7 @@ Logging goes through the `log` crate: `env_logger` on desktop and Sailfish (set
 `RUST_LOG`), logcat under the `tasku_peatus` tag on Android. The app's own records
 from info up, and warnings and errors from its dependencies, also go to a log file per
 session in `logs/` in the cache directory; the last 5 sessions are kept. The logs page
-(in the More tab, in developer mode) shows the current session's file.
+(in the More tab, in developer mode) shows the current session's file or an earlier one's.
 
 Favourite stops are kept in `favourites.txt` in the app's data directory
 (`~/.local/share/tasku_peatus/` on Linux, the app's files directory on Android), one stop

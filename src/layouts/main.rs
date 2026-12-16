@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use freya::{
     clipboard::Clipboard,
@@ -63,6 +63,8 @@ impl Component for AppLayout {
                 notices.iter().filter(|notice| !notice.read).count(),
             )
         };
+
+        let shown_log = radio.slice(DataChannel::ShownLogUpdate, |s| &s.shown_log);
 
         let route = RouterContext::get().current::<Route>();
         let on_logs = route == Route::Logs;
@@ -130,7 +132,7 @@ impl Component for AppLayout {
                             })
                         }),
                         title_color,
-                        move || copy_log(copied, copy_warning),
+                        move || copy_log(shown_log.peek().clone(), copied, copy_warning),
                     )),
             )
             .child(RebuildPrompt)
@@ -214,14 +216,17 @@ impl Component for AppLayout {
 /// How long the copy button shows how it went.
 const COPIED_SHOWN: Duration = Duration::from_secs(2);
 
-/// Copies what the logs page shows to the clipboard, and shows how it went in
+/// Copies what the logs page shows of `session` to the clipboard, and shows how it went in
 /// `copied` for a moment. Once copied, opens `warning`.
-fn copy_log(mut copied: State<Option<bool>>, mut warning: State<bool>) {
+fn copy_log(session: Option<PathBuf>, mut copied: State<Option<bool>>, mut warning: State<bool>) {
     spawn(async move {
-        let result = match blocking::unblock(|| log_file::read_tail(SHOWN_BYTES)).await {
-            Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
-            Err(e) => Err(e.to_string()),
-        };
+        let result =
+            match blocking::unblock(move || log_file::read_tail(session.as_deref(), SHOWN_BYTES))
+                .await
+            {
+                Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
+                Err(e) => Err(e.to_string()),
+            };
         match &result {
             Ok(()) => log::info!("Copied the log"),
             Err(e) => log::error!("Could not copy the log: {e}"),
