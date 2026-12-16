@@ -1,9 +1,13 @@
 use blocking::unblock;
 use chrono::Utc;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crate::utils::{text_utils::parse_csv_line, transit::parsers::routes::RouteType};
+
+/// How long to wait for the live departures before giving up, so a lost
+/// connection can't stop the refreshes.
+const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Departure {
@@ -28,7 +32,12 @@ async fn fetch_chunk(chunk: Vec<String>) -> Result<(Vec<String>, String), String
         );
         log::debug!("Fetching departures: {url}");
 
-        let mut response = ureq::get(&url).call().map_err(|e| e.to_string())?;
+        let mut response = ureq::get(&url)
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .call()
+            .map_err(|e| e.to_string())?;
         let body = response
             .body_mut()
             .read_to_string()

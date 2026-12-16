@@ -1,7 +1,11 @@
-use std::{collections::HashMap, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 use chrono::Utc;
 use freya::{prelude::*, radio::Radio};
+use smol::{
+    channel::{self, Receiver},
+    future,
+};
 
 use crate::{
     launch_config::{Data, DataChannel},
@@ -11,6 +15,41 @@ use crate::{
 /// How often to look for a stop that has no live departures yet, such as a
 /// search result just opened, between the regular refreshes.
 const NEW_STOP_CHECK: Duration = Duration::from_millis(500);
+
+/// How old the live departures must be to be fetched again when the app comes
+/// back to the front, so a quick look at the notifications doesn't.
+const REFETCH_AFTER_SECONDS: i64 = 5;
+
+/// Whether coming back to the app should fetch the departures again, given when
+/// the last fetch started. One that failed is always tried again.
+fn refetch_due(now: i64, started_at: i64, failed: bool) -> bool {
+    // Outside the range also when the clock was set back.
+    failed || !(0..REFETCH_AFTER_SECONDS).contains(&(now - started_at))
+}
+
+/// Gets a message each time the app comes back to the front.
+fn use_app_return() -> Receiver<()> {
+    let (sender, receiver) = use_hook(|| channel::bounded(1));
+    let focused = use_hook(|| Platform::get().current_window().is_app_focused);
+    let first_run = use_hook(|| Rc::new(Cell::new(true)));
+    use_side_effect(move || {
+        // Runs only when the focus changes. Leaving and returning can arrive
+        // together once the app is resumed, so being in front is enough.
+        let is_focused = *focused.read();
+        if !first_run.replace(false) && is_focused {
+            // Full when a return is already waiting to be handled.
+            let _ = sender.try_send(());
+        }
+    });
+    receiver
+}
+
+/// Waits for the app to come back to the front.
+async fn app_return(returns: &Receiver<()>) {
+    if returns.recv().await.is_err() {
+        future::pending::<()>().await;
+    }
+}
 
 /// The SIRI ids of the nearby and favourite stops and the opened search
 /// results, each once.
@@ -43,12 +82,16 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
         &mut s.departures_fetched_at
     });
     let mut offline = radio.slice_mut(DataChannel::OfflineUpdate, |s| &mut s.offline);
+    let returns = use_app_return();
 
     use_hook(|| {
         spawn(async move {
             let mut next_update = Utc::now();
             // The stops the last fetch asked for.
             let mut fetched: Vec<String> = Vec::new();
+            // When the last fetch started, and whether it failed.
+            let mut started_at = 0;
+            let mut failed = false;
             loop {
                 let siri_ids = siri_ids(
                     &stops_radius.read(),
@@ -58,7 +101,20 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
                 let has_new_stop = siri_ids.iter().any(|id| !fetched.contains(id));
                 if next_update > Utc::now() && !has_new_stop {
                     let wait = (next_update - Utc::now()).to_std().unwrap_or_default();
-                    smol::Timer::after(wait.min(NEW_STOP_CHECK)).await;
+                    let timer = async {
+                        smol::Timer::after(wait.min(NEW_STOP_CHECK)).await;
+                        false
+                    };
+                    let came_back = async {
+                        app_return(&returns).await;
+                        true
+                    };
+                    if future::or(timer, came_back).await
+                        && refetch_due(Utc::now().timestamp(), started_at, failed)
+                    {
+                        log::info!("Back in the app, refreshing the live departures");
+                        next_update = Utc::now();
+                    }
                     continue;
                 }
 
@@ -73,7 +129,24 @@ pub fn use_departures(radio: &Radio<Data, DataChannel>) {
                 fetched = siri_ids.clone();
                 let stop_count = siri_ids.len();
                 let started = std::time::Instant::now();
-                let stops_departures = match get_departures(siri_ids).await {
+                started_at = Utc::now().timestamp();
+                let fetch = async { Some(get_departures(siri_ids).await) };
+                // A request cut off in the background may never be answered.
+                let interrupted = async {
+                    loop {
+                        app_return(&returns).await;
+                        if refetch_due(Utc::now().timestamp(), started_at, false) {
+                            return None;
+                        }
+                    }
+                };
+                let Some(result) = future::or(fetch, interrupted).await else {
+                    log::info!("Back in the app, restarting the live departures request");
+                    next_update = Utc::now();
+                    continue;
+                };
+                failed = result.is_err();
+                let stops_departures = match result {
                     Ok(stops_departures) => {
                         let departure_count: usize = stops_departures
                             .0
@@ -128,6 +201,14 @@ mod tests {
             sister_id: None,
             distance: None,
         }
+    }
+
+    #[test]
+    fn coming_back_refetches_departures_that_are_not_fresh() {
+        assert!(!refetch_due(1004, 1000, false), "just fetched");
+        assert!(refetch_due(1005, 1000, false));
+        assert!(refetch_due(1001, 1000, true), "the last one failed");
+        assert!(refetch_due(900, 1000, false), "clock set back");
     }
 
     #[test]

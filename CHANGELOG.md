@@ -16,12 +16,16 @@ All notable changes to Tasku Peatus. The format follows
 ### Changed
 
 - **Checks for a newer timetable when you return to the app,** not only when it starts.
+- **Refreshes the live departures when you return to the app,** instead of waiting for the
+  next regular refresh.
 
 ### Fixed
 
 - **Outdated timetables:** the app could keep an old timetable after a new one came out,
   showing two times a few minutes apart for the same departure. It now compares the date of
   its copy with the server's. Saved timetables are downloaded once more after updating.
+- **Stuck live departures:** a request that never got an answer could stop the live
+  departures from refreshing. It now gives up after 20 seconds.
 
 ## [0.8.1] - 2026-12-07
 
