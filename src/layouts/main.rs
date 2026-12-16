@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use freya::{
     clipboard::Clipboard,
@@ -11,10 +11,36 @@ use freya::{
 use crate::{
     app::Route,
     components::{OfflinePrompt, RebuildPrompt, UpdatePrompt, prompt_button},
+    hooks::{close_on_back, use_back_handler},
     launch_config::DataChannel,
     pages::{DISRUPTION_COLOR, SHOWN_BYTES},
     utils::{log_file, notices::Notice},
 };
+
+/// The space the system bars take at the top, right, bottom and left of the
+/// window. It doesn't change per frame, so it is resolved once: on Android
+/// that is a full JNI round trip (attach thread, load class by name, static
+/// call) and must not run on every render.
+pub(crate) fn bar_insets() -> (f32, f32, f32, f32) {
+    #[cfg(target_os = "android")]
+    {
+        /// Physical pixels per logical one.
+        const SCALE: f32 = 2.625;
+        static INSETS: std::sync::LazyLock<(f32, f32, f32, f32)> =
+            std::sync::LazyLock::new(|| match crate::utils::jni_utils::get_bar_sizes() {
+                Ok((top, right, bottom, left)) => {
+                    (top / SCALE, right / SCALE, bottom / SCALE, left / SCALE)
+                }
+                Err(e) => {
+                    log::error!("Error getting bar sizes: {e:?}");
+                    (0.0, 0.0, 0.0, 0.0)
+                }
+            });
+        *INSETS
+    }
+    #[cfg(not(target_os = "android"))]
+    (0.0, 0.0, 0.0, 0.0)
+}
 
 #[derive(PartialEq)]
 pub struct AppLayout;
@@ -22,28 +48,7 @@ impl Component for AppLayout {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
 
-        // System bar insets don't change per frame, so resolve them once. On
-        // Android this is a full JNI round trip (attach thread, load class by
-        // name, static call) and must not run on every render.
-        let offsets: (f32, f32, f32, f32) = use_hook(|| {
-            #[cfg(target_os = "android")]
-            {
-                match crate::utils::jni_utils::get_bar_sizes() {
-                    Ok(offsets) => offsets,
-                    Err(e) => {
-                        log::error!("Error getting bar sizes: {e:?}");
-                        (0.0, 0.0, 0.0, 0.0)
-                    }
-                }
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                (0.0, 0.0, 0.0, 0.0)
-            }
-        });
-
-        let scale_factor: State<f32> = use_state(|| 2.625);
-        let scale = *scale_factor.read();
+        let insets = bar_insets();
 
         // Whether the log was just copied, or failed to.
         let copied = use_state(|| None::<bool>);
@@ -60,14 +65,44 @@ impl Component for AppLayout {
             )
         };
 
+        let shown_log = radio.slice(DataChannel::ShownLogUpdate, |s| &s.shown_log);
+
         let route = RouterContext::get().current::<Route>();
         let on_logs = route == Route::Logs;
+        // Opened from the More tab or its pages and left with the back arrow.
+        let on_subpage = on_logs || matches!(route, Route::Settings | Route::CustomLocation);
         let title = match route {
             Route::Timetable => "Timetable",
             Route::Favourites => "Favourites",
             Route::Search => "Search",
             Route::Notices => "Announcements",
+            Route::More => "More",
+            Route::Settings => "Settings",
+            Route::CustomLocation => "Custom location",
             Route::Logs => "Logs",
+        };
+
+        use_back_handler(on_logs && *copy_warning.read(), move || {
+            let mut copy_warning = copy_warning;
+            copy_warning.set(false);
+        });
+        let start_page = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.start_page);
+        let on_back = {
+            let route = route.clone();
+            move || {
+                let start = Route::from(*start_page.peek());
+                if close_on_back() {
+                    log::info!("Back: closed what was open");
+                } else if on_subpage {
+                    close_page(title);
+                } else if route != start {
+                    log::info!("Back: to the start page");
+                    RouterContext::get().replace(start);
+                } else {
+                    log::info!("Back: leaving the app");
+                    leave_app();
+                }
+            }
         };
 
         let (background_color, title_color) = {
@@ -76,15 +111,16 @@ impl Component for AppLayout {
         };
 
         rect()
-            .padding((
-                offsets.0 / scale,
-                offsets.1 / scale,
-                offsets.2 / scale,
-                offsets.3 / scale,
-            ))
+            .padding(insets)
             .expanded()
             .content(Content::Flex)
             .background(background_color)
+            // Android's back button and gesture.
+            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                if e.key == Key::Named(NamedKey::BrowserBack) {
+                    on_back();
+                }
+            })
             .child(
                 rect()
                     .width(Size::Fill)
@@ -98,16 +134,13 @@ impl Component for AppLayout {
                             .blur(4.0)
                             .color(Color::BLACK.with_a(64)),
                     )
-                    // Back and copy on the logs page, the logs button on the
-                    // right of the others; the side without a button stays
-                    // empty so the title stays centred.
+                    // Back on the pages opened from More, and copy on the logs
+                    // page. A side without a button stays empty so the title
+                    // stays centred.
                     .child(bar_button(
-                        on_logs.then(|| SvgViewer::new(lucide::arrow_left())),
+                        on_subpage.then(|| SvgViewer::new(lucide::arrow_left())),
                         title_color,
-                        || {
-                            log::info!("Closed the logs page");
-                            RouterContext::get().go_back();
-                        },
+                        move || close_page(title),
                     ))
                     .child(
                         rect().width(Size::flex(1.0)).center().child(
@@ -119,20 +152,15 @@ impl Component for AppLayout {
                         ),
                     )
                     .child(bar_button(
-                        Some(SvgViewer::new(match *copied.read() {
-                            _ if !on_logs => lucide::scroll_text(),
-                            None => lucide::copy(),
-                            Some(true) => lucide::check(),
-                            Some(false) => lucide::x(),
-                        })),
+                        on_logs.then(|| {
+                            SvgViewer::new(match *copied.read() {
+                                None => lucide::copy(),
+                                Some(true) => lucide::check(),
+                                Some(false) => lucide::x(),
+                            })
+                        }),
                         title_color,
-                        move || {
-                            if on_logs {
-                                copy_log(copied, copy_warning);
-                            } else {
-                                RouterContext::get().push(Route::Logs);
-                            }
-                        },
+                        move || copy_log(shown_log.peek().clone(), copied, copy_warning),
                     )),
             )
             .child(RebuildPrompt)
@@ -145,9 +173,7 @@ impl Component for AppLayout {
                     .height(Size::flex(1.0))
                     .child(Outlet::<Route>::new()),
             )
-            // The logs page is reached from the top bar and left with its
-            // back arrow; the tabs are for the stop lists and the notices.
-            .maybe_child((!on_logs).then(|| {
+            .maybe_child((!on_subpage).then(|| {
                 rect()
                     .width(Size::Fill)
                     .height(Size::px(BOTTOM_BAR_HEIGHT))
@@ -201,22 +227,49 @@ impl Component for AppLayout {
                         unread,
                         disruption.then_some(DISRUPTION_COLOR),
                     ))
+                    .child(tab(
+                        lucide::ellipsis(),
+                        "More",
+                        Route::More,
+                        &route,
+                        title_color,
+                        0,
+                        None,
+                    ))
                     .into_element()
             }))
+    }
+}
+
+/// Goes back from a page opened from the More tab.
+fn close_page(title: &str) {
+    log::info!("Closed the {} page", title.to_lowercase());
+    RouterContext::get().go_back();
+}
+
+/// Puts the app in the background, as the home button does, so it is still
+/// there on return. Only Android has a back button to do it with.
+fn leave_app() {
+    #[cfg(target_os = "android")]
+    if let Err(e) = crate::utils::jni_utils::leave_app_android() {
+        log::error!("Could not leave the app: {e}");
     }
 }
 
 /// How long the copy button shows how it went.
 const COPIED_SHOWN: Duration = Duration::from_secs(2);
 
-/// Copies what the logs page shows to the clipboard, and shows how it went in
+/// Copies what the logs page shows of `session` to the clipboard, and shows how it went in
 /// `copied` for a moment. Once copied, opens `warning`.
-fn copy_log(mut copied: State<Option<bool>>, mut warning: State<bool>) {
+fn copy_log(session: Option<PathBuf>, mut copied: State<Option<bool>>, mut warning: State<bool>) {
     spawn(async move {
-        let result = match blocking::unblock(|| log_file::read_tail(SHOWN_BYTES)).await {
-            Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
-            Err(e) => Err(e.to_string()),
-        };
+        let result =
+            match blocking::unblock(move || log_file::read_tail(session.as_deref(), SHOWN_BYTES))
+                .await
+            {
+                Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
+                Err(e) => Err(e.to_string()),
+            };
         match &result {
             Ok(()) => log::info!("Copied the log"),
             Err(e) => log::error!("Could not copy the log: {e}"),

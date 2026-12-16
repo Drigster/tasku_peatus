@@ -10,11 +10,23 @@ All notable changes to Tasku Peatus. The format follows
 
 - **Outdated timetable warning:** a card like the offline one says when the app couldn't
   check for a newer timetable. Only one of the two shows at a time.
+- **More tab:** holds the settings. The app's version is after the settings.
+- **Developer mode:** tap the version seven times to switch it on. It shows the logs in the
+  More tab, and adds settings for a more detailed log, showing stop ids and pretending to be
+  somewhere else, and a list of the logs kept from the last few sessions.
+- **Settings:** the page the app starts on, how far to look for nearby stops (150, 300 or
+  500 m), whether nearby stops show buses, trams and trolleybuses, minutes left or clock time
+  for live departures, and whether to check for app updates. It also shows when the
+  timetables were downloaded, and tapping that downloads them again.
+- **Android's back button:** closes an open sheet or popup, goes back from a page, then to
+  the start page, then leaves the app. It did nothing before.
 - **Copy the log:** a button on the Logs page copies the log to the clipboard,
   and reminds you that it includes your location.
 
 ### Changed
 
+- **Logs moved to the More tab,** from the button in the top bar, and show only in developer
+  mode.
 - **Checks for a newer timetable when you return to the app,** not only when it starts.
 - **Refreshes the live departures when you return to the app,** instead of waiting for the
   next regular refresh.
@@ -26,6 +38,7 @@ All notable changes to Tasku Peatus. The format follows
   its copy with the server's. Saved timetables are downloaded once more after updating.
 - **Stuck live departures:** a request that never got an answer could stop the live
   departures from refreshing. It now gives up after 20 seconds.
+- **Clearing the search on a computer:** clicking the x in the search box did nothing.
 
 ## [0.8.1] - 2026-12-07
 

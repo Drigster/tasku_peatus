@@ -329,7 +329,14 @@ mod imp {
     }
 
     pub fn nearby(data: &Loaded, lat: f64, lon: f64) -> Vec<StopRadius> {
-        db::stops_near(&data.conn, lat, lon, super::RADIUS_METERS).unwrap()
+        db::stops_near(
+            &data.conn,
+            lat,
+            lon,
+            super::RADIUS_METERS,
+            Default::default(),
+        )
+        .unwrap()
     }
 
     /// Loading a stop's timetable, as when it comes into range, and building

@@ -12,10 +12,13 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use chrono::Local;
+use chrono::{Local, NaiveDateTime};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::utils::preferences::app_cache_dir;
@@ -33,7 +36,31 @@ const SESSION_PREFIX: &str = "session-";
 const SESSION_EXTENSION: &str = ".log";
 
 /// This session's log file, once the logger is installed.
-static SESSION_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static SESSION_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// What the platform logger shows, once the logger is installed.
+static PLATFORM_FILTER: OnceLock<LevelFilter> = OnceLock::new();
+
+/// Whether the app's debug records go to the file too.
+static DETAILED: AtomicBool = AtomicBool::new(false);
+
+/// Starts or stops keeping the app's debug records in the file.
+pub fn set_detailed(detailed: bool) {
+    DETAILED.store(detailed, Ordering::Relaxed);
+    update_max_level();
+}
+
+/// Lets through what the platform logger or the file wants.
+fn update_max_level() {
+    let file = if DETAILED.load(Ordering::Relaxed) {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Info
+    };
+    if let Some(platform) = PLATFORM_FILTER.get() {
+        log::set_max_level(file.max(*platform));
+    }
+}
 
 fn logs_dir() -> PathBuf {
     app_cache_dir().join("logs")
@@ -46,23 +73,73 @@ fn new_session_path(dir: &Path) -> PathBuf {
     dir.join(format!("{SESSION_PREFIX}{name}{SESSION_EXTENSION}"))
 }
 
-/// Deletes the oldest sessions' files in `dir` so that, with the one about to
-/// start, at most `kept` sessions remain.
-fn prune_sessions(dir: &Path, kept: usize) {
+/// The sessions' files in `dir`, oldest first.
+fn session_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
     let mut sessions: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with(SESSION_PREFIX) && name.ends_with(SESSION_EXTENSION)
-                })
-        })
+        .filter(|path| session_name(path).is_some())
         .collect();
     sessions.sort();
+    sessions
+}
+
+/// The part of a session's file name that says when it started.
+fn session_name(path: &Path) -> Option<&str> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix(SESSION_PREFIX)?
+        .strip_suffix(SESSION_EXTENSION)
+}
+
+/// A session before this one whose log is still kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    pub path: PathBuf,
+    /// Local time.
+    pub started: NaiveDateTime,
+}
+
+/// The sessions before this one, newest first. Blocking.
+pub fn earlier_sessions() -> Vec<Session> {
+    earlier_sessions_in(&logs_dir(), SESSION_PATH.get().map(PathBuf::as_path))
+}
+
+fn earlier_sessions_in(dir: &Path, current: Option<&Path>) -> Vec<Session> {
+    session_files(dir)
+        .into_iter()
+        .rev()
+        .filter(|path| Some(path.as_path()) != current)
+        .filter_map(|path| {
+            let started =
+                NaiveDateTime::parse_from_str(session_name(&path)?, "%Y-%m-%d_%H-%M-%S%.3f")
+                    .ok()?;
+            Some(Session { path, started })
+        })
+        .collect()
+}
+
+/// How much is kept of the log of `session`, or of this session's. Blocking.
+pub fn size(session: Option<&Path>) -> u64 {
+    session
+        .or(SESSION_PATH.get().map(PathBuf::as_path))
+        .map_or(0, size_of)
+}
+
+fn size_of(path: &Path) -> u64 {
+    [path.to_path_buf(), old_path(path)]
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+/// Deletes the oldest sessions' files in `dir` so that, with the one about to
+/// start, at most `kept` sessions remain.
+fn prune_sessions(dir: &Path, kept: usize) {
+    let sessions = session_files(dir);
     let excess = sessions.len().saturating_sub(kept.saturating_sub(1));
     for path in &sessions[..excess] {
         let _ = fs::remove_file(old_path(path));
@@ -74,12 +151,17 @@ fn old_path(path: &Path) -> PathBuf {
     path.with_extension("log.old")
 }
 
-/// Whether a record goes to the file: the app's from info up, everything
-/// else only when it is a warning or an error.
-fn kept_in_file(metadata: &Metadata) -> bool {
+/// Whether a record goes to the file: the app's from info up, or from debug up
+/// in a `detailed` log, everything else only when it is a warning or an error.
+fn kept_in_file(metadata: &Metadata, detailed: bool) -> bool {
     let target = metadata.target();
     let from_app = target == APP_TARGET || target.starts_with("tasku_peatus::");
-    metadata.level() <= if from_app { Level::Info } else { Level::Warn }
+    metadata.level()
+        <= match (from_app, detailed) {
+            (true, true) => Level::Debug,
+            (true, false) => Level::Info,
+            (false, _) => Level::Warn,
+        }
 }
 
 /// One line of the file.
@@ -154,14 +236,14 @@ struct Logger {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        kept_in_file(metadata) || self.platform.enabled(metadata)
+        kept_in_file(metadata, DETAILED.load(Ordering::Relaxed)) || self.platform.enabled(metadata)
     }
 
     fn log(&self, record: &Record) {
         if record.level() <= self.platform_filter && self.platform.enabled(record.metadata()) {
             self.platform.log(record);
         }
-        if kept_in_file(record.metadata())
+        if kept_in_file(record.metadata(), DETAILED.load(Ordering::Relaxed))
             && let Ok(mut file) = self.file.lock()
         {
             file.write(&format_line(record));
@@ -193,14 +275,15 @@ pub fn init(platform: Box<dyn Log>, platform_filter: LevelFilter) {
         file: Mutex::new(LogFile::open(path)),
     }));
     if log::set_logger(logger).is_ok() {
-        log::set_max_level(platform_filter.max(LevelFilter::Info));
+        let _ = PLATFORM_FILTER.set(platform_filter);
+        update_max_level();
     }
 }
 
-/// The last `max_bytes` of this session's log, cut at a line start.
-/// Blocking.
-pub fn read_tail(max_bytes: u64) -> io::Result<String> {
-    match SESSION_PATH.get() {
+/// The last `max_bytes` of the log in `session`, or of this session's, cut at
+/// a line start. Blocking.
+pub fn read_tail(session: Option<&Path>, max_bytes: u64) -> io::Result<String> {
+    match session.or(SESSION_PATH.get().map(PathBuf::as_path)) {
         Some(path) => read_tail_of(path, max_bytes),
         None => Err(io::Error::other("logging to a file isn't set up")),
     }
@@ -258,17 +341,33 @@ mod tests {
     }
 
     #[test]
+    fn the_size_includes_the_part_moved_aside() {
+        let path = temp_log("size");
+        assert_eq!(size_of(&path), 0, "no log yet");
+        fs::write(&path, "12345").unwrap();
+        assert_eq!(size_of(&path), 5);
+        fs::write(old_path(&path), "123").unwrap();
+        assert_eq!(size_of(&path), 8);
+    }
+
+    #[test]
     fn the_app_logs_from_info_and_dependencies_only_warnings() {
-        assert!(kept_in_file(&metadata("tasku_peatus::hooks", Level::Info)));
-        assert!(kept_in_file(&metadata("tasku_peatus", Level::Warn)));
-        assert!(!kept_in_file(&metadata(
-            "tasku_peatus::hooks",
-            Level::Debug
-        )));
-        assert!(kept_in_file(&metadata("ureq", Level::Warn)));
-        assert!(!kept_in_file(&metadata("ureq", Level::Info)));
+        let kept = |target, level| kept_in_file(&metadata(target, level), false);
+        assert!(kept("tasku_peatus::hooks", Level::Info));
+        assert!(kept("tasku_peatus", Level::Warn));
+        assert!(!kept("tasku_peatus::hooks", Level::Debug));
+        assert!(kept("ureq", Level::Warn));
+        assert!(!kept("ureq", Level::Info));
         // A crate whose name only starts the same way is a dependency.
-        assert!(!kept_in_file(&metadata("tasku_peatus_extra", Level::Info)));
+        assert!(!kept("tasku_peatus_extra", Level::Info));
+    }
+
+    #[test]
+    fn a_detailed_log_adds_only_the_apps_debug_records() {
+        let kept = |target, level| kept_in_file(&metadata(target, level), true);
+        assert!(kept("tasku_peatus::hooks", Level::Debug));
+        assert!(!kept("tasku_peatus::hooks", Level::Trace));
+        assert!(!kept("ureq", Level::Info));
     }
 
     #[test]
@@ -342,5 +441,23 @@ mod tests {
     fn a_missing_log_reads_as_empty() {
         let path = temp_log("missing");
         assert_eq!(read_tail_of(&path, 1000).unwrap(), "");
+    }
+
+    #[test]
+    fn earlier_sessions_are_listed_newest_first_without_the_current_one() {
+        let dir = temp_log("earlier").parent().unwrap().to_path_buf();
+        let file = |day: u32| dir.join(format!("session-2026-12-{day:02}_10-00-00.250.log"));
+        for day in [4, 6, 5] {
+            fs::write(file(day), "").unwrap();
+        }
+        fs::write(dir.join("session-2026-12-04_10-00-00.250.log.old"), "").unwrap();
+        fs::write(dir.join("other.log"), "").unwrap();
+        let sessions = earlier_sessions_in(&dir, Some(&file(6)));
+        let paths: Vec<_> = sessions.iter().map(|session| &session.path).collect();
+        assert_eq!(paths, [&file(5), &file(4)]);
+        assert_eq!(
+            sessions[0].started.format("%d %H:%M").to_string(),
+            "05 10:00"
+        );
     }
 }

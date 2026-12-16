@@ -51,18 +51,21 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
     radio_station
         .write_channel(DataChannel::NoUpdate)
         .favourites = favourites;
+    let settings = crate::utils::settings::load();
+    crate::utils::log_file::set_detailed(settings.detailed_log());
+    radio_station.write_channel(DataChannel::NoUpdate).settings = settings;
 
     LaunchConfig::new()
         .with_task(move |_| async move {
             while let Some(channel_data) = state_rx.next().await {
                 match channel_data {
                     ChannelSend::LocationUpdate(location) => {
-                        let moved = has_moved(radio_station.read().location, location);
+                        let moved = has_moved(radio_station.read().device_location, location);
 
                         if moved {
                             radio_station
                                 .write_channel(DataChannel::LocationUpdate)
-                                .location = Some(location);
+                                .device_location = Some(location);
                         }
                     }
                     ChannelSend::LocationEnabledUpdate(enabled) => {
@@ -108,15 +111,33 @@ pub enum RebuildAnswer {
     Later,
 }
 
+/// A download of the timetables the user asked for on the settings page.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum TimetableDownload {
+    #[default]
+    Idle,
+    Requested,
+    Running,
+    /// Until the settings page is opened again.
+    Failed,
+}
+
 #[derive(Default, Clone)]
 pub struct Data {
     pub transit_data: TransitData,
 
     pub is_location_enabled: bool,
+    /// Where the device is.
+    pub device_location: Option<(f64, f64)>,
+    /// Where the app takes the user to be: the device's location, or the fixed
+    /// one set in developer mode.
     pub location: Option<(f64, f64)>,
 
     /// Favourite stop ids, in the order they were added.
     pub favourites: Vec<String>,
+
+    /// What the user chose on the settings page.
+    pub settings: crate::utils::settings::Settings,
 
     /// What is typed in the search box, kept across tab switches.
     pub search_query: String,
@@ -147,6 +168,13 @@ pub struct Data {
     /// might be outdated, and cleared by the next one that works.
     pub timetable_unconfirmed: bool,
 
+    /// How the download started on the settings page is going.
+    pub timetable_download: TimetableDownload,
+
+    /// The earlier session whose log the logs page shows, or `None` for this
+    /// session's.
+    pub shown_log: Option<std::path::PathBuf>,
+
     /// The notices last loaded, for the unread count on the Notices tab.
     /// `None` until they first load.
     pub notices: Option<Vec<crate::utils::notices::Notice>>,
@@ -173,6 +201,9 @@ pub enum DataChannel {
     TickUpdate,
     OfflineUpdate,
     NoticesUpdate,
+    SettingsUpdate,
+    TimetableDownloadUpdate,
+    ShownLogUpdate,
 }
 
 impl RadioChannel<Data> for DataChannel {}

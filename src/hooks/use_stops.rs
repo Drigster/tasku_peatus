@@ -20,10 +20,13 @@ use smol::stream::StreamExt;
 
 use crate::{
     components::ServiceClock,
-    launch_config::{Data, DataChannel, RebuildAnswer, RebuildRequest, ms_since_start},
+    launch_config::{
+        Data, DataChannel, RebuildAnswer, RebuildRequest, TimetableDownload, ms_since_start,
+    },
     utils::{
         preferences::app_cache_dir,
         search::SearchIndex,
+        settings::NearbyFilter,
         transit::{
             StopTimetables,
             cache::{Freshness, LoadError, Refreshed},
@@ -42,9 +45,6 @@ const TIMETABLE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// answering a dialog doesn't.
 const RECHECK_AFTER_SECONDS: i64 = 60;
 
-/// How far around the user stops are listed.
-const STOPS_RADIUS_METERS: f64 = 150.0;
-
 /// Loaded stop timetables kept before the ones out of range are dropped.
 const MAX_CACHED_TIMETABLES: usize = 64;
 
@@ -60,11 +60,12 @@ const OLD_CACHE_FILES: [&str; 4] = [
 type Location = (f64, f64);
 
 /// What a lookup is for: the user's location, if known, the service day and
-/// the favourites and the opened search results. A lookup is repeated only
-/// when one of them changes.
+/// the favourites and the opened search results, and which stops around the user
+/// to list. A lookup is repeated only when one of them changes.
 #[derive(Clone, PartialEq, Debug)]
 struct LookupKey {
     location: Option<Location>,
+    filter: NearbyFilter,
     day: u32,
     favourites: Vec<String>,
     opened: Vec<String>,
@@ -74,6 +75,7 @@ struct LookupKey {
 /// timetables of those that were not loaded yet.
 struct Lookup {
     location: Option<Location>,
+    filter: NearbyFilter,
     favourites: Vec<String>,
     opened: Vec<String>,
     clock: ServiceClock,
@@ -87,6 +89,7 @@ impl Lookup {
     fn key(&self) -> LookupKey {
         LookupKey {
             location: self.location,
+            filter: self.filter,
             day: self.clock.today,
             favourites: self.favourites.clone(),
             opened: self.opened.clone(),
@@ -94,19 +97,22 @@ impl Lookup {
     }
 }
 
-/// Finds the stops near `location`, if known, and the `favourites` and
+/// Finds the stops around `location`, if known, that `filter` lets through, and the `favourites` and
 /// `opened` search results wherever they are, and loads the timetables of
 /// those not in `loaded`, for the service day in `clock`. Blocking.
 fn look_up(
     conn: &Connection,
     location: Option<Location>,
+    filter: NearbyFilter,
     favourites: &[String],
     opened: &[String],
     clock: ServiceClock,
     loaded: &HashSet<String>,
 ) -> rusqlite::Result<Lookup> {
     let mut nearby = match location {
-        Some((lat, lon)) => db::stops_near(conn, lat, lon, STOPS_RADIUS_METERS)?,
+        Some((lat, lon)) => {
+            db::stops_near(conn, lat, lon, filter.distance.meters(), filter.transport)?
+        }
         None => Vec::new(),
     };
     // With only one stop in range, its sister across the road is shown too,
@@ -136,6 +142,7 @@ fn look_up(
     }
     Ok(Lookup {
         location,
+        filter,
         favourites: favourites.to_vec(),
         opened: opened.to_vec(),
         clock,
@@ -282,14 +289,16 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
     use_stops_nearby(radio, state);
 }
 
-/// Brings both feeds up to date. Independent downloads, so they run
+/// Brings both feeds up to date, or with `force` downloads them whether or not
+/// there are newer ones. Independent downloads, so they run
 /// concurrently rather than as two network round trips in a row.
 async fn refresh_feeds(
     db_path: &Path,
+    force: bool,
 ) -> (Result<Refreshed, LoadError>, Result<Refreshed, LoadError>) {
     smol::future::zip(
-        refresh_stops(db_path.to_path_buf()),
-        refresh_routes(db_path.to_path_buf()),
+        refresh_stops(db_path.to_path_buf(), force),
+        refresh_routes(db_path.to_path_buf(), force),
     )
     .await
 }
@@ -330,7 +339,8 @@ fn recheck_due(now: i64, checked_at: i64, back_online: bool, unconfirmed: bool) 
 }
 
 /// Checks for newer timetables when the app comes back to the front, and when
-/// it is online again after a check that failed. Going on or offline later than
+/// it is online again after a check that failed, and downloads them when the
+/// user asks for it on the settings page. Going on or offline later than
 /// [`RECHECK_AFTER_SECONDS`] checks too, which does no harm. The timetables
 /// shown stay up meanwhile and are replaced in one step if there are newer ones.
 fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
@@ -344,9 +354,13 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         &mut s.transit_data.search_index
     });
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
+    let filter = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.nearby);
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
     let warnings = Warnings::new(radio);
+    let download = radio.slice_mut(DataChannel::TimetableDownloadUpdate, |s| {
+        &mut s.timetable_download
+    });
     let focused = use_hook(|| Platform::get().current_window().is_app_focused);
     let was_offline = use_hook(|| Rc::new(Cell::new(false)));
 
@@ -356,33 +370,42 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let is_offline = *warnings.offline.read();
         let back_online = was_offline.replace(is_offline) && !is_offline;
         let now = Utc::now().timestamp();
-        if !is_ready
-            || !is_focused
-            || !recheck_due(
+        let requested = *download.read() == TimetableDownload::Requested;
+        let due = is_focused
+            && recheck_due(
                 now,
                 state.checked_at.get(),
                 back_online,
                 *warnings.unconfirmed.peek(),
-            )
-        {
+            );
+        if !is_ready || !(requested || due) {
             return;
         }
         state.checked_at.set(now);
-        log::info!("Checking for newer timetables again");
+        let mut download = download.clone();
+        if requested {
+            download.set(TimetableDownload::Running);
+        } else {
+            log::info!("Checking for newer timetables again");
+        }
 
         let mut state = state.clone();
         let mut warnings = warnings.clone();
         let mut depot_destinations = depot_destinations.clone();
         let mut search_index = search_index.clone();
         let location = location.clone();
+        let filter = filter.clone();
         let favourites = favourites.clone();
         let opened = opened.clone();
         spawn(async move {
             let db_path = db::path();
-            let (stops, routes) = refresh_feeds(&db_path).await;
+            let (stops, routes) = refresh_feeds(&db_path, requested).await;
             let imported = [&stops, &routes]
                 .iter()
                 .any(|feed| feed.as_ref().is_ok_and(|feed| feed.imported));
+            let downloaded = [&stops, &routes]
+                .iter()
+                .all(|feed| feed.as_ref().is_ok_and(|feed| feed.imported));
             match (stops, routes) {
                 (Ok(stops), Ok(routes)) => warnings.update(stops, routes),
                 (stops, routes) => {
@@ -391,11 +414,24 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                     warnings.unconfirmed.set_if_modified(true);
                 }
             }
+            // Once the new timetables show, if there are any.
+            let mut finish = move || {
+                if requested {
+                    download.set(if downloaded {
+                        TimetableDownload::Idle
+                    } else {
+                        TimetableDownload::Failed
+                    });
+                }
+            };
             if !imported {
+                finish();
                 return;
             }
 
             let current = *location.peek();
+
+            let current_filter = *filter.peek();
             let current_favourites = favourites.peek().clone();
             let current_opened = opened.peek().clone();
             let clock = ServiceClock::now();
@@ -412,6 +448,7 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                 let lookup = look_up(
                     &conn,
                     current,
+                    current_filter,
                     &current_favourites,
                     &current_opened,
                     clock,
@@ -442,6 +479,7 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                     *state.last.borrow_mut() = None;
                 }
             }
+            finish();
         });
     });
 }
@@ -459,6 +497,7 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
     let mut timetable_rebuild =
         radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_rebuild);
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
+    let filter = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.nearby);
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
     let mut warnings = Warnings::new(radio);
@@ -539,7 +578,7 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
             // so keep retrying instead of giving up.
             let mut unchanged = true;
             loop {
-                let (stops, routes) = refresh_feeds(&db_path).await;
+                let (stops, routes) = refresh_feeds(&db_path, false).await;
                 // A feed that did refresh may have changed the data, even
                 // if the other failed.
                 unchanged &= ![&stops, &routes]
@@ -567,11 +606,13 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
             // What was read before the check still holds if no feed changed,
             // for the location and day it was read for.
             let current = *location.peek();
+            let current_filter = *filter.peek();
             let current_favourites = favourites.peek().clone();
             let current_opened = opened.peek().clone();
             let clock = ServiceClock::now();
             let key = LookupKey {
                 location: current,
+                filter: current_filter,
                 day: clock.today,
                 favourites: current_favourites.clone(),
                 opened: current_opened.clone(),
@@ -617,6 +658,7 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
                             Some(look_up(
                                 &conn,
                                 current,
+                                current_filter,
                                 &current_favourites,
                                 &current_opened,
                                 clock,
@@ -658,6 +700,7 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         &s.transit_data.timetable_ready
     });
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
+    let filter = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.nearby);
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
     // Ticks once a second, so a new service day is noticed at midnight.
@@ -667,23 +710,28 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let _ = now.read();
         let is_ready = *ready.read();
         let current = *location.read();
+        let current_filter = *filter.read();
         let current_favourites = favourites.read().clone();
         let current_opened = opened.read().clone();
         if current.is_none() && current_favourites.is_empty() && current_opened.is_empty() {
-            // The last favourite was removed or search result closed with no
-            // location to look up.
+            // The last favourite was removed, the last search result closed or
+            // a fixed location switched off, with no location to look up.
             let mut state = state.clone();
-            if !state.favourite_stops.peek().is_empty() {
-                state.favourite_stops.set(Vec::new());
+            if state.last.borrow_mut().take().is_none() {
+                return;
             }
-            if !state.opened_stops.peek().is_empty() {
-                state.opened_stops.set(Vec::new());
-            }
+            // One still running isn't wanted any more.
+            state.latest.fetch_add(1, Ordering::Relaxed);
+            state.pending.borrow_mut().take();
+            state.favourite_stops.set_if_modified(Vec::new());
+            state.opened_stops.set_if_modified(Vec::new());
+            state.stops_radius.set_if_modified(Vec::new());
             return;
         }
         let clock = ServiceClock::now();
         let key = LookupKey {
             location: current,
+            filter: current_filter,
             day: clock.today,
             favourites: current_favourites.clone(),
             opened: current_opened.clone(),
@@ -705,6 +753,7 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                 Ok(look_up(
                     &conn,
                     current,
+                    current_filter,
                     &current_favourites,
                     &current_opened,
                     clock,
@@ -749,6 +798,7 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
 mod tests {
     use super::*;
     use crate::test_fixtures::{self, CENTER, WEDNESDAY};
+    use crate::utils::settings::{NearbyDistance, ShownTransport};
 
     fn ids(stops: &[StopRadius]) -> Vec<&str> {
         stops.iter().map(|stop| stop.stop_id.as_str()).collect()
@@ -773,17 +823,30 @@ mod tests {
         let conn = test_fixtures::db();
         let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
         assert_eq!(
-            ids(
-                &db::stops_near(&conn, SOUTH_OF_VIRU.0, SOUTH_OF_VIRU.1, STOPS_RADIUS_METERS)
-                    .unwrap()
-            ),
+            ids(&db::stops_near(
+                &conn,
+                SOUTH_OF_VIRU.0,
+                SOUTH_OF_VIRU.1,
+                NearbyDistance::Near.meters(),
+                ShownTransport::default()
+            )
+            .unwrap()),
             ["10001-1"]
         );
 
-        let lookup = look_up(&conn, Some(SOUTH_OF_VIRU), &[], &[], clock, &HashSet::new()).unwrap();
+        let lookup = look_up(
+            &conn,
+            Some(SOUTH_OF_VIRU),
+            NearbyFilter::default(),
+            &[],
+            &[],
+            clock,
+            &HashSet::new(),
+        )
+        .unwrap();
 
         assert_eq!(ids(&lookup.nearby), ["10001-1", "10001-2"]);
-        assert!(lookup.nearby[1].distance.unwrap() > STOPS_RADIUS_METERS as u64);
+        assert!(lookup.nearby[1].distance.unwrap() > NearbyDistance::Near.meters() as u64);
         let loaded: Vec<&str> = lookup
             .new_timetables
             .iter()
@@ -798,8 +861,24 @@ mod tests {
         // 10002-1 has no sister, and nothing is added.
         let conn = test_fixtures::db();
         let clock = test_fixtures::clock(WEDNESDAY, 3, 8, 0);
-        let near = db::stops_near(&conn, CENTER.0, CENTER.1, STOPS_RADIUS_METERS).unwrap();
-        let lookup = look_up(&conn, Some(CENTER), &[], &[], clock, &HashSet::new()).unwrap();
+        let near = db::stops_near(
+            &conn,
+            CENTER.0,
+            CENTER.1,
+            NearbyDistance::Near.meters(),
+            ShownTransport::default(),
+        )
+        .unwrap();
+        let lookup = look_up(
+            &conn,
+            Some(CENTER),
+            NearbyFilter::default(),
+            &[],
+            &[],
+            clock,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert!(near.len() > 1);
         assert_eq!(ids(&lookup.nearby), ids(&near));
     }
@@ -812,6 +891,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             Some(CENTER),
+            NearbyFilter::default(),
             &favourites,
             &[],
             clock,
@@ -838,6 +918,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             None,
+            NearbyFilter::default(),
             &["10011-1".to_string()],
             &[],
             clock,
@@ -857,6 +938,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             None,
+            NearbyFilter::default(),
             &[],
             &["10013-1".to_string()],
             clock,

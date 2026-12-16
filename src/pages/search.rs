@@ -7,7 +7,7 @@ use freya::{
 };
 
 use crate::{
-    components::{Loader, SearchResult},
+    components::{Loader, SearchResult, input_keys},
     launch_config::DataChannel,
     utils::{search::SearchIndex, transit::db},
 };
@@ -140,6 +140,7 @@ impl Component for Search {
                     .child({
                         let input = Input::new(query.into_writable())
                             .placeholder("Stop name or number")
+                            .on_pre_key_down(input_keys)
                             // Coming back to a search, its results show first.
                             .auto_focus(typed.is_empty())
                             .width(Size::Fill)
@@ -163,6 +164,11 @@ impl Component for Search {
                             input.trailing(
                                 rect()
                                     .padding((0.0, 10.0, 0.0, 4.0))
+                                    .cursor(CursorIcon::Pointer)
+                                    // On desktop the input takes the whole click on mouse down.
+                                    .on_pointer_down(|e: Event<PointerEventData>| {
+                                        e.stop_propagation();
+                                    })
                                     .on_press(move |_| {
                                         log::info!("Cleared the search");
                                         clear_query.set(String::new());

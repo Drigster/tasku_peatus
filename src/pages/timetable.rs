@@ -51,7 +51,7 @@ impl Component for Timetable {
                     .transit_data
                     .stops_radius
                     .iter()
-                    .map(|stop_radius| StopComponent::new(stop_radius.clone()))
+                    .map(|stop_radius| StopComponent::new(stop_radius.clone()).nearby())
                     .collect();
 
                 ScrollView::new()

@@ -1,7 +1,8 @@
-use freya::prelude::*;
+use freya::{prelude::*, radio::use_radio};
 
 use crate::{
     components::{card_shadow, prompt_button},
+    launch_config::DataChannel,
     layouts::BOTTOM_BAR_HEIGHT,
     utils::update::{self, Release},
 };
@@ -20,7 +21,12 @@ impl Component for UpdatePrompt {
         let dismissed = use_state(|| false);
         let secondary = theme.read().colors.secondary;
 
+        let radio = use_radio(DataChannel::SettingsUpdate);
         use_hook(move || {
+            // Only at startup, so switching it on takes effect next time.
+            if !radio.read().settings.check_updates {
+                return;
+            }
             spawn(async move {
                 match blocking::unblock(update::latest_release).await {
                     Ok(Some(found)) => {

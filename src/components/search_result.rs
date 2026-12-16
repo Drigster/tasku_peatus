@@ -6,13 +6,13 @@ use freya::{
 };
 
 use crate::{
-    components::{CARD_LAYER, FavouriteStar, StopDepartures, card_shadow, route_badge},
+    components::{
+        CARD_LAYER, FavouriteStar, STOP_ID_COLOR, StopDepartures, card_shadow, route_badge,
+        stop_ids,
+    },
     launch_config::DataChannel,
     utils::transit::{db::SearchStop, parsers::stops::StopRadius},
 };
-
-/// Colour of the stop id beside the name.
-const STOP_ID_COLOR: Color = Color::from_rgb(110, 110, 110);
 
 /// One search result: the stop and the routes that stop there. Tapping it
 /// opens its departure rows below, and only then are its timetable and live
@@ -37,6 +37,12 @@ impl Component for SearchResult {
         let theme = use_theme();
         let radio = use_radio(DataChannel::SearchUpdate);
         let mut opened = radio.slice_mut(DataChannel::SearchUpdate, |s| &mut s.opened_stops);
+        let settings = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings);
+        let ids = if settings.read().shows_stop_ids() {
+            stop_ids(&self.stop.stop_id, &self.stop.siri_id)
+        } else {
+            self.stop.stop_id.clone()
+        };
         let is_open = opened.read().contains(&self.stop.stop_id);
         let mut animation = use_animation(move |conf| {
             // Results opened before a tab switch come back open.
@@ -153,7 +159,7 @@ impl Component for SearchResult {
                                                     label()
                                                         .color(STOP_ID_COLOR)
                                                         .font_size(13.0)
-                                                        .text(self.stop.stop_id.clone()),
+                                                        .text(ids),
                                                 ),
                                         )
                                         .child(

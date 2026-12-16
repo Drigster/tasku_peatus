@@ -1,9 +1,15 @@
+mod custom_location;
+pub use custom_location::*;
 mod favourites;
 pub use favourites::*;
 mod logs;
+mod more;
 mod search;
+mod settings;
 pub use logs::*;
+pub use more::*;
 pub use search::*;
+pub use settings::*;
 mod timetable;
 pub use timetable::*;
 mod notices;

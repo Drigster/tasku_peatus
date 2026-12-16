@@ -208,13 +208,14 @@ pub const DEPOT_DESTINATION_KEY: &str = "dp";
 
 /// Brings the routes in the database at `db_path` up to date with the server.
 /// See [`cache::refresh`].
-pub async fn refresh_routes(db_path: PathBuf) -> Result<cache::Refreshed, LoadError> {
+pub async fn refresh_routes(db_path: PathBuf, force: bool) -> Result<cache::Refreshed, LoadError> {
     blocking::unblock(move || {
         cache::refresh(
             Feed::Routes,
             ROUTES_URL,
             "RouteNum;",
             &db_path,
+            force,
             import_routes,
         )
     })
