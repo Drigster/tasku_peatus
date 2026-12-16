@@ -12,8 +12,8 @@ All notable changes to Tasku Peatus. The format follows
   check for a newer timetable. Only one of the two shows at a time.
 - **More tab:** holds the settings. The app's version is after the settings.
 - **Developer mode:** tap the version seven times to switch it on. It shows the logs in the
-  More tab, with those of the last few sessions, and adds settings for a more detailed log,
-  showing stop ids and pretending to be somewhere else.
+  More tab, and adds settings for a more detailed log, showing stop ids and pretending to be
+  somewhere else, and a list of the logs kept from the last few sessions.
 - **Settings:** the page the app starts on, how far to look for nearby stops (150, 300 or
   500 m), whether nearby stops show buses, trams and trolleybuses, minutes left or clock time
   for live departures, and whether to check for app updates. It also shows when the

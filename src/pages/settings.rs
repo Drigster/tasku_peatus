@@ -12,8 +12,9 @@ use crate::{
     app::Route,
     components::{BottomSheet, ListCard, list_option_row, list_row, list_toggle_row},
     launch_config::{Data, DataChannel, TimetableDownload},
+    pages::open_log,
     utils::{
-        log_file,
+        log_file::{self, Session},
         settings::{
             self, FixedPlace, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage,
         },
@@ -329,6 +330,10 @@ impl Component for Settings {
             list = list.child(section_title(title)).child(ListCard(rows));
         }
 
+        if settings.read().developer_mode {
+            list = list.child(section_title("Saved logs")).child(SavedLogs);
+        }
+
         rect()
             .expanded()
             .on_sized(move |e: Event<SizedEventData>| {
@@ -471,6 +476,59 @@ impl Component for TimetableRow {
                 }
             },
         )
+    }
+}
+
+/// The logs kept, newest first, with their sizes. Pressing one opens it on the
+/// logs page.
+#[derive(PartialEq)]
+struct SavedLogs;
+
+impl Component for SavedLogs {
+    fn render(&self) -> impl IntoElement {
+        let radio = use_radio(DataChannel::ShownLogUpdate);
+        let shown = radio.slice_mut(DataChannel::ShownLogUpdate, |s| &mut s.shown_log);
+        let mut sessions = use_state(Vec::<(Option<Session>, u64)>::new);
+
+        use_hook(move || {
+            spawn(async move {
+                sessions.set(
+                    blocking::unblock(|| {
+                        let earlier = log_file::earlier_sessions().into_iter().map(Some);
+                        std::iter::once(None)
+                            .chain(earlier)
+                            .map(|session| {
+                                let path = session.as_ref().map(|session| session.path.as_path());
+                                let size = log_file::size(path);
+                                (session, size)
+                            })
+                            .collect()
+                    })
+                    .await,
+                );
+            });
+        });
+
+        let today = Local::now().date_naive();
+        let rows = sessions
+            .read()
+            .iter()
+            .map(|(session, size)| {
+                let name = session.as_ref().map_or("This session".into(), |session| {
+                    short_date_time(session.started, today)
+                });
+                let path = session.as_ref().map(|session| session.path.clone());
+                let shown = shown.clone();
+                list_row(
+                    Some(lucide::scroll_text()),
+                    name,
+                    Some(format!("{} KB", size.div_ceil(1024)).into()),
+                    Some(lucide::chevron_right()),
+                    move || open_log(&shown, path.clone()),
+                )
+            })
+            .collect();
+        ListCard(rows)
     }
 }
 

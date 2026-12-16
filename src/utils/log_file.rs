@@ -121,6 +121,21 @@ fn earlier_sessions_in(dir: &Path, current: Option<&Path>) -> Vec<Session> {
         .collect()
 }
 
+/// How much is kept of the log of `session`, or of this session's. Blocking.
+pub fn size(session: Option<&Path>) -> u64 {
+    session
+        .or(SESSION_PATH.get().map(PathBuf::as_path))
+        .map_or(0, size_of)
+}
+
+fn size_of(path: &Path) -> u64 {
+    [path.to_path_buf(), old_path(path)]
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
 /// Deletes the oldest sessions' files in `dir` so that, with the one about to
 /// start, at most `kept` sessions remain.
 fn prune_sessions(dir: &Path, kept: usize) {
@@ -323,6 +338,16 @@ mod tests {
 
     fn metadata(target: &str, level: Level) -> Metadata<'_> {
         Metadata::builder().target(target).level(level).build()
+    }
+
+    #[test]
+    fn the_size_includes_the_part_moved_aside() {
+        let path = temp_log("size");
+        assert_eq!(size_of(&path), 0, "no log yet");
+        fs::write(&path, "12345").unwrap();
+        assert_eq!(size_of(&path), 5);
+        fs::write(old_path(&path), "123").unwrap();
+        assert_eq!(size_of(&path), 8);
     }
 
     #[test]
