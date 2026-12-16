@@ -1,5 +1,6 @@
 use std::{borrow::Cow, rc::Rc, time::Duration};
 
+use chrono::{DateTime, Local, Utc};
 use freya::{
     icons::lucide,
     prelude::*,
@@ -8,10 +9,12 @@ use freya::{
 
 use crate::{
     components::{BottomSheet, ListCard, list_option_row, list_row, list_toggle_row},
-    launch_config::{Data, DataChannel},
+    launch_config::{Data, DataChannel, TimetableDownload},
     utils::{
         log_file,
         settings::{self, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage},
+        text_utils::short_date_time,
+        transit::db,
     },
 };
 
@@ -141,6 +144,9 @@ impl Setting {
     }
 }
 
+/// The group that also has the [`TimetableRow`].
+const UPDATES: &str = "Updates";
+
 /// Every setting, under the title of its group. The developer ones are there
 /// only in developer mode.
 fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
@@ -198,7 +204,7 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
             ],
         ),
         (
-            "Updates",
+            UPDATES,
             vec![Setting::new(
                 settings,
                 lucide::download(),
@@ -272,10 +278,13 @@ impl Component for Settings {
 
         let mut list = rect().width(Size::Fill).padding(8.0).spacing(8.0);
         for (title, settings) in groups {
-            let rows: Vec<Element> = settings
+            let mut rows: Vec<Element> = settings
                 .into_iter()
                 .map(|setting| setting_row(setting, picking, sheet_open))
                 .collect();
+            if title == UPDATES {
+                rows.push(TimetableRow.into_element());
+            }
             list = list.child(section_title(title)).child(ListCard(rows));
         }
 
@@ -350,6 +359,78 @@ fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
         ListCard(options),
         move |_| open.set(false),
     )
+}
+
+/// When the timetables were last downloaded. Pressing it downloads them again,
+/// for when the times look wrong.
+#[derive(PartialEq)]
+struct TimetableRow;
+
+impl Component for TimetableRow {
+    fn render(&self) -> impl IntoElement {
+        let radio = use_radio(DataChannel::TimetableDownloadUpdate);
+        let download = radio.slice_mut(DataChannel::TimetableDownloadUpdate, |s| {
+            &mut s.timetable_download
+        });
+        let ready = radio.slice(DataChannel::StopsUpdate, |s| {
+            &s.transit_data.timetable_ready
+        });
+        let mut downloaded_at = use_state(|| None::<DateTime<Utc>>);
+
+        use_hook({
+            let mut download = download.clone();
+            move || {
+                if *download.peek() == TimetableDownload::Failed {
+                    download.set(TimetableDownload::Idle);
+                }
+            }
+        });
+        use_side_effect({
+            let download = download.clone();
+            move || {
+                // Read again after a download, and after the one at startup.
+                let _ = (*download.read(), *ready.read());
+                spawn(async move {
+                    let read = blocking::unblock(|| {
+                        let conn = db::open_reader(&db::path())?;
+                        db::cached_at(&conn, db::Feed::Routes)
+                    })
+                    .await;
+                    downloaded_at.set_if_modified(read.ok().flatten());
+                });
+            }
+        });
+
+        let value = match *download.read() {
+            TimetableDownload::Requested | TimetableDownload::Running => "Downloading…".into(),
+            TimetableDownload::Failed => "Couldn't download".into(),
+            TimetableDownload::Idle => match *downloaded_at.read() {
+                Some(at) => short_date_time(
+                    at.with_timezone(&Local).naive_local(),
+                    Local::now().date_naive(),
+                )
+                .into(),
+                None => "".into(),
+            },
+        };
+        list_row(
+            Some(lucide::calendar_clock()),
+            "Timetables",
+            Some(value),
+            Some(lucide::refresh_cw()),
+            move || {
+                let mut download = download.clone();
+                let idle = matches!(
+                    *download.peek(),
+                    TimetableDownload::Idle | TimetableDownload::Failed
+                );
+                if idle {
+                    log::info!("Downloading the timetables again, as asked");
+                    download.set(TimetableDownload::Requested);
+                }
+            },
+        )
+    }
 }
 
 /// How much room the version takes.

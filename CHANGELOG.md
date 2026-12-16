@@ -15,7 +15,8 @@ All notable changes to Tasku Peatus. The format follows
   More tab and adds a setting for a more detailed log.
 - **Settings:** the page the app starts on, how far to look for nearby stops (150, 300 or
   500 m), whether nearby stops show buses, trams and trolleybuses, minutes left or clock time
-  for live departures, and whether to check for app updates.
+  for live departures, and whether to check for app updates. It also shows when the
+  timetables were downloaded, and tapping that downloads them again.
 - **Copy the log:** a button on the Logs page copies the log to the clipboard,
   and reminds you that it includes your location.
 

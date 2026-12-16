@@ -138,7 +138,8 @@ pub struct Refreshed {
 /// Brings `feed` in the database at `db_path` up to date with `url`,
 /// following [`plan`]. `header` is how the file's first line starts, and
 /// `import` parses a downloaded body into the database (see
-/// [`db::replace_feed`]). `Ok` means the database holds data for the feed,
+/// [`db::replace_feed`]). `force` downloads a copy even if the database is up to
+/// date. `Ok` means the database holds data for the feed,
 /// fresh or the newest available; [`Refreshed`] says whether it changed.
 /// Blocking: run it off the UI thread.
 pub fn refresh(
@@ -146,6 +147,7 @@ pub fn refresh(
     url: &str,
     header: &str,
     db_path: &Path,
+    force: bool,
     import: impl FnOnce(&mut Connection, String) -> Result<(), LoadError>,
 ) -> Result<Refreshed, LoadError> {
     let name = format!("{feed:?}").to_lowercase();
@@ -166,7 +168,7 @@ pub fn refresh(
     );
     log::info!("{name}: server {server:?}, saved copy {cached:?}, downloaded {cached_at:?}");
 
-    if plan(server, cached_at.is_some(), cached) == Plan::UseCache {
+    if !force && plan(server, cached_at.is_some(), cached) == Plan::UseCache {
         let freshness = match server {
             ServerVersion::Unreachable => {
                 log::info!("{name}: server unreachable, using the database");
@@ -188,7 +190,10 @@ pub fn refresh(
     }
 
     let downloading = Instant::now();
-    log::info!("{name}: downloading a newer copy");
+    log::info!(
+        "{name}: downloading a {} copy",
+        if force { "fresh" } else { "newer" }
+    );
     let result = download(url, header).and_then(|(body, modified)| {
         log::info!(
             "{name}: downloaded {} KiB in {} ms",
@@ -226,7 +231,11 @@ pub fn refresh(
             log::warn!("Error updating {name}, using the cached copy instead: {e}");
             Ok(Refreshed {
                 imported: false,
-                freshness: Freshness::Unconfirmed,
+                freshness: if server == ServerVersion::Unreachable {
+                    Freshness::Offline
+                } else {
+                    Freshness::Unconfirmed
+                },
             })
         }
         Err(e) => Err(e),
@@ -325,7 +334,8 @@ mod tests {
     fn offline_the_database_is_used() {
         let path = temp_db("offline");
         cached(&path);
-        let refreshed = refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).unwrap();
+        let refreshed =
+            refresh(Feed::Stops, UNREACHABLE, "ID;", &path, false, never_import).unwrap();
         assert!(!refreshed.imported);
         assert_eq!(refreshed.freshness, Freshness::Offline);
         assert_eq!(stop_count(&path), 1);
@@ -334,7 +344,7 @@ mod tests {
     #[test]
     fn offline_without_a_database_is_an_error_not_a_panic() {
         let path = temp_db("empty");
-        assert!(refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).is_err());
+        assert!(refresh(Feed::Stops, UNREACHABLE, "ID;", &path, false, never_import).is_err());
     }
 
     /// Serves `body` as an HTML page to every request, like a captive portal.
@@ -379,7 +389,7 @@ mod tests {
         let path = temp_db("portal");
         let written = cached(&path);
 
-        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, false, never_import).unwrap();
         assert!(!refreshed.imported);
         assert_eq!(refreshed.freshness, Freshness::Unconfirmed);
         assert_eq!(stop_count(&path), 1);
@@ -391,7 +401,7 @@ mod tests {
     fn a_captive_portal_page_without_a_database_is_an_error() {
         let url = portal("<html>Log in to the Wi-Fi</html>");
         let path = temp_db("portal_empty");
-        assert!(refresh(Feed::Stops, &url, "ID;", &path, never_import).is_err());
+        assert!(refresh(Feed::Stops, &url, "ID;", &path, false, never_import).is_err());
     }
 
     #[test]
@@ -400,7 +410,7 @@ mod tests {
         let path = temp_db("feed");
 
         let mut received = String::new();
-        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, |conn, body| {
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, false, |conn, body| {
             received = body;
             import_nothing(conn, String::new())
         })
@@ -429,7 +439,7 @@ mod tests {
             db::set_server_modified(&conn, Feed::Stops, Some(older)).unwrap();
         }
 
-        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, import_nothing).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, false, import_nothing).unwrap();
         assert!(refreshed.imported);
         assert_eq!(refreshed.freshness, Freshness::Current);
         let conn = db::open(&path).unwrap();
@@ -439,9 +449,31 @@ mod tests {
         );
 
         // Now it is the server's copy, so the next start downloads nothing.
-        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, false, never_import).unwrap();
         assert!(!refreshed.imported);
         assert_eq!(refreshed.freshness, Freshness::Current);
+    }
+
+    #[test]
+    fn a_forced_refresh_downloads_even_an_up_to_date_copy() {
+        let modified = "Last-Modified: Wed, 02 Dec 2026 10:00:00 GMT\r\n";
+        let url = serve("200 OK", "ID;SiriID;Lat", modified, modified);
+        let path = temp_db("forced");
+        refresh(Feed::Stops, &url, "ID;", &path, false, import_nothing).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, true, import_nothing).unwrap();
+        assert!(refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Current);
+    }
+
+    #[test]
+    fn a_forced_refresh_without_a_connection_keeps_the_database() {
+        let path = temp_db("forced_offline");
+        cached(&path);
+        let refreshed =
+            refresh(Feed::Stops, UNREACHABLE, "ID;", &path, true, never_import).unwrap();
+        assert!(!refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Offline);
+        assert_eq!(stop_count(&path), 1);
     }
 
     #[test]
@@ -449,7 +481,7 @@ mod tests {
         let url = serve("403 Forbidden", "Just a moment...", "", "");
         let path = temp_db("refused");
         cached(&path);
-        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, false, never_import).unwrap();
         assert!(!refreshed.imported);
         assert_eq!(refreshed.freshness, Freshness::Unconfirmed);
     }
@@ -463,7 +495,7 @@ mod tests {
             "Last-Modified: Thu, 03 Dec 2020 13:18:46 GMT\r\n",
         );
         let path = temp_db("older_download");
-        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, import_nothing).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, false, import_nothing).unwrap();
         assert!(refreshed.imported);
         assert_eq!(refreshed.freshness, Freshness::Unconfirmed);
     }
@@ -474,7 +506,7 @@ mod tests {
         let path = temp_db("failed_import");
         cached(&path);
 
-        refresh(Feed::Stops, &url, "ID;", &path, |_, _| {
+        refresh(Feed::Stops, &url, "ID;", &path, false, |_, _| {
             Err("bad feed".into())
         })
         .unwrap();

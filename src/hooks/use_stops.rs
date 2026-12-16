@@ -20,7 +20,9 @@ use smol::stream::StreamExt;
 
 use crate::{
     components::ServiceClock,
-    launch_config::{Data, DataChannel, RebuildAnswer, RebuildRequest, ms_since_start},
+    launch_config::{
+        Data, DataChannel, RebuildAnswer, RebuildRequest, TimetableDownload, ms_since_start,
+    },
     utils::{
         preferences::app_cache_dir,
         search::SearchIndex,
@@ -287,14 +289,16 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
     use_stops_nearby(radio, state);
 }
 
-/// Brings both feeds up to date. Independent downloads, so they run
+/// Brings both feeds up to date, or with `force` downloads them whether or not
+/// there are newer ones. Independent downloads, so they run
 /// concurrently rather than as two network round trips in a row.
 async fn refresh_feeds(
     db_path: &Path,
+    force: bool,
 ) -> (Result<Refreshed, LoadError>, Result<Refreshed, LoadError>) {
     smol::future::zip(
-        refresh_stops(db_path.to_path_buf()),
-        refresh_routes(db_path.to_path_buf()),
+        refresh_stops(db_path.to_path_buf(), force),
+        refresh_routes(db_path.to_path_buf(), force),
     )
     .await
 }
@@ -335,7 +339,8 @@ fn recheck_due(now: i64, checked_at: i64, back_online: bool, unconfirmed: bool) 
 }
 
 /// Checks for newer timetables when the app comes back to the front, and when
-/// it is online again after a check that failed. Going on or offline later than
+/// it is online again after a check that failed, and downloads them when the
+/// user asks for it on the settings page. Going on or offline later than
 /// [`RECHECK_AFTER_SECONDS`] checks too, which does no harm. The timetables
 /// shown stay up meanwhile and are replaced in one step if there are newer ones.
 fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
@@ -353,6 +358,9 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
     let warnings = Warnings::new(radio);
+    let download = radio.slice_mut(DataChannel::TimetableDownloadUpdate, |s| {
+        &mut s.timetable_download
+    });
     let focused = use_hook(|| Platform::get().current_window().is_app_focused);
     let was_offline = use_hook(|| Rc::new(Cell::new(false)));
 
@@ -362,19 +370,24 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let is_offline = *warnings.offline.read();
         let back_online = was_offline.replace(is_offline) && !is_offline;
         let now = Utc::now().timestamp();
-        if !is_ready
-            || !is_focused
-            || !recheck_due(
+        let requested = *download.read() == TimetableDownload::Requested;
+        let due = is_focused
+            && recheck_due(
                 now,
                 state.checked_at.get(),
                 back_online,
                 *warnings.unconfirmed.peek(),
-            )
-        {
+            );
+        if !is_ready || !(requested || due) {
             return;
         }
         state.checked_at.set(now);
-        log::info!("Checking for newer timetables again");
+        let mut download = download.clone();
+        if requested {
+            download.set(TimetableDownload::Running);
+        } else {
+            log::info!("Checking for newer timetables again");
+        }
 
         let mut state = state.clone();
         let mut warnings = warnings.clone();
@@ -386,10 +399,13 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let opened = opened.clone();
         spawn(async move {
             let db_path = db::path();
-            let (stops, routes) = refresh_feeds(&db_path).await;
+            let (stops, routes) = refresh_feeds(&db_path, requested).await;
             let imported = [&stops, &routes]
                 .iter()
                 .any(|feed| feed.as_ref().is_ok_and(|feed| feed.imported));
+            let downloaded = [&stops, &routes]
+                .iter()
+                .all(|feed| feed.as_ref().is_ok_and(|feed| feed.imported));
             match (stops, routes) {
                 (Ok(stops), Ok(routes)) => warnings.update(stops, routes),
                 (stops, routes) => {
@@ -398,7 +414,18 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                     warnings.unconfirmed.set_if_modified(true);
                 }
             }
+            // Once the new timetables show, if there are any.
+            let mut finish = move || {
+                if requested {
+                    download.set(if downloaded {
+                        TimetableDownload::Idle
+                    } else {
+                        TimetableDownload::Failed
+                    });
+                }
+            };
             if !imported {
+                finish();
                 return;
             }
 
@@ -452,6 +479,7 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                     *state.last.borrow_mut() = None;
                 }
             }
+            finish();
         });
     });
 }
@@ -550,7 +578,7 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
             // so keep retrying instead of giving up.
             let mut unchanged = true;
             loop {
-                let (stops, routes) = refresh_feeds(&db_path).await;
+                let (stops, routes) = refresh_feeds(&db_path, false).await;
                 // A feed that did refresh may have changed the data, even
                 // if the other failed.
                 unchanged &= ![&stops, &routes]

@@ -111,6 +111,17 @@ pub enum RebuildAnswer {
     Later,
 }
 
+/// A download of the timetables the user asked for on the settings page.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum TimetableDownload {
+    #[default]
+    Idle,
+    Requested,
+    Running,
+    /// Until the settings page is opened again.
+    Failed,
+}
+
 #[derive(Default, Clone)]
 pub struct Data {
     pub transit_data: TransitData,
@@ -153,6 +164,9 @@ pub struct Data {
     /// might be outdated, and cleared by the next one that works.
     pub timetable_unconfirmed: bool,
 
+    /// How the download started on the settings page is going.
+    pub timetable_download: TimetableDownload,
+
     /// The notices last loaded, for the unread count on the Notices tab.
     /// `None` until they first load.
     pub notices: Option<Vec<crate::utils::notices::Notice>>,
@@ -180,6 +194,7 @@ pub enum DataChannel {
     OfflineUpdate,
     NoticesUpdate,
     SettingsUpdate,
+    TimetableDownloadUpdate,
 }
 
 impl RadioChannel<Data> for DataChannel {}

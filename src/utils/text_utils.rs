@@ -1,3 +1,4 @@
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -26,9 +27,21 @@ fn split_with(regex: &Regex, line: &str) -> Vec<String> {
         .collect()
 }
 
+/// A past moment the short way, such as "Today, 08:05" or "16 Dec, 23:59".
+pub fn short_date_time(moment: NaiveDateTime, today: NaiveDate) -> String {
+    let format = if moment.date() == today {
+        "Today, %H:%M"
+    } else if moment.year() == today.year() {
+        "%-d %b, %H:%M"
+    } else {
+        "%-d %b %Y"
+    };
+    moment.format(format).to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_csv_line;
+    use super::*;
 
     #[test]
     fn splits_on_the_delimiter_and_keeps_empty_fields() {
@@ -52,5 +65,19 @@ mod tests {
     fn other_delimiters_work() {
         let parts = parse_csv_line("a|b", '|');
         assert_eq!(&parts[..2], ["a", "b"]);
+    }
+
+    #[test]
+    fn dates_are_as_short_as_they_can_be() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let at = |y, m, d| {
+            NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(8, 5, 0)
+                .unwrap()
+        };
+        assert_eq!(short_date_time(at(2026, 12, 17), today), "Today, 08:05");
+        assert_eq!(short_date_time(at(2026, 12, 6), today), "6 Dec, 08:05");
+        assert_eq!(short_date_time(at(2025, 12, 17), today), "17 Dec 2025");
     }
 }
