@@ -10,7 +10,8 @@ All notable changes to Tasku Peatus. The format follows
 
 - **Outdated timetable warning:** a card like the offline one says when the app couldn't
   check for a newer timetable. Only one of the two shows at a time.
-- **Copy the log:** a button on the Logs page copies the log to the clipboard.
+- **Copy the log:** a button on the Logs page copies the log to the clipboard,
+  and reminds you that it includes your location.
 
 ### Changed
 

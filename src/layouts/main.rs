@@ -10,7 +10,7 @@ use freya::{
 
 use crate::{
     app::Route,
-    components::{OfflinePrompt, RebuildPrompt, UpdatePrompt},
+    components::{OfflinePrompt, RebuildPrompt, UpdatePrompt, prompt_button},
     launch_config::DataChannel,
     pages::{DISRUPTION_COLOR, SHOWN_BYTES},
     utils::{log_file, notices::Notice},
@@ -47,6 +47,8 @@ impl Component for AppLayout {
 
         // Whether the log was just copied, or failed to.
         let copied = use_state(|| None::<bool>);
+        // Whether the copied log's privacy warning is open.
+        let copy_warning = use_state(|| false);
 
         let radio = use_radio(DataChannel::NoticesUpdate);
         let (disruption, unread) = {
@@ -126,7 +128,7 @@ impl Component for AppLayout {
                         title_color,
                         move || {
                             if on_logs {
-                                copy_log(copied);
+                                copy_log(copied, copy_warning);
                             } else {
                                 RouterContext::get().push(Route::Logs);
                             }
@@ -136,6 +138,7 @@ impl Component for AppLayout {
             .child(RebuildPrompt)
             .child(UpdatePrompt)
             .child(OfflinePrompt)
+            .child(copy_warning_popup(on_logs, copy_warning))
             .child(
                 rect()
                     .width(Size::Fill)
@@ -207,8 +210,8 @@ impl Component for AppLayout {
 const COPIED_SHOWN: Duration = Duration::from_secs(2);
 
 /// Copies what the logs page shows to the clipboard, and shows how it went in
-/// `copied` for a moment.
-fn copy_log(mut copied: State<Option<bool>>) {
+/// `copied` for a moment. Once copied, opens `warning`.
+fn copy_log(mut copied: State<Option<bool>>, mut warning: State<bool>) {
     spawn(async move {
         let result = match blocking::unblock(|| log_file::read_tail(SHOWN_BYTES)).await {
             Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
@@ -219,9 +222,46 @@ fn copy_log(mut copied: State<Option<bool>>) {
             Err(e) => log::error!("Could not copy the log: {e}"),
         }
         copied.set(Some(result.is_ok()));
+        warning.set(result.is_ok());
         smol::Timer::after(COPIED_SHOWN).await;
         copied.set(None);
     });
+}
+
+/// Says that the log just copied shows where the user was, in the middle of
+/// the logs page, clear of the prompts at the bottom. Closed by its button or
+/// by tapping outside it.
+fn copy_warning_popup(on_logs: bool, mut open: State<bool>) -> Popup {
+    Popup::new()
+        .width(Size::px(320.0))
+        .max_width(Size::window_percent(90.0))
+        .padding(12.0)
+        .spacing(10.0)
+        .background(Color::WHITE)
+        .color(Color::BLACK)
+        .on_close_request(move |_| open.set(false))
+        .maybe(on_logs && *open.read(), |popup| {
+            popup
+                .child(
+                    label()
+                        .font_size(16.0)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text("Log copied"),
+                )
+                .child(paragraph().font_size(14.0).span(
+                    "It includes your location and nearby stops, so be careful where you share it.",
+                ))
+                .child(
+                    rect()
+                        .width(Size::Fill)
+                        .horizontal()
+                        .main_align(Alignment::End)
+                        .child(prompt_button("OK", None, move || {
+                            let mut open = open;
+                            open.set(false);
+                        })),
+                )
+        })
 }
 
 pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 56.0;
