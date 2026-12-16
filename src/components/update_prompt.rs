@@ -3,12 +3,8 @@ use freya::{prelude::*, radio::use_radio};
 use crate::{
     components::{card_shadow, prompt_button},
     launch_config::DataChannel,
-    layouts::BOTTOM_BAR_HEIGHT,
     utils::update::{self, Release},
 };
-
-/// Above the cards and their shadows, for the prompts over the page.
-pub(crate) const FLOATING_LAYER: i16 = 64;
 
 /// Offers the newer release found on GitHub at startup. Dismissing it hides
 /// it until the next launch.
@@ -41,13 +37,9 @@ impl Component for UpdatePrompt {
 
         let shown = release.read().clone().filter(|_| !*dismissed.read());
 
-        rect()
-            .position(Position::new_absolute().bottom(BOTTOM_BAR_HEIGHT).left(0.0))
-            .width(Size::Fill)
-            .layer(Layer::Relative(FLOATING_LAYER))
-            .map(shown, |el, release| {
-                let url = release.url.clone();
-                el.padding(8.0).child(
+        rect().width(Size::Fill).map(shown, |el, release| {
+            let url = release.url.clone();
+            el.padding(8.0).child(
                 rect()
                     .width(Size::Fill)
                     .padding(12.0)
@@ -85,6 +77,6 @@ impl Component for UpdatePrompt {
                             )),
                     ),
             )
-            })
+        })
     }
 }

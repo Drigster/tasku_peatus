@@ -27,6 +27,8 @@ All notable changes to Tasku Peatus. The format follows
 
 - **Logs moved to the More tab,** from the button in the top bar, and show only in developer
   mode.
+- **The prompt to download the timetables again floats over the page** like the others, and
+  prompts shown together no longer cover each other.
 - **Checks for a newer timetable when you return to the app,** not only when it starts.
 - **Refreshes the live departures when you return to the app,** instead of waiting for the
   next regular refresh.

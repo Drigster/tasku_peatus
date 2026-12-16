@@ -15,10 +15,7 @@ impl Component for RebuildPrompt {
         let radio = use_radio(DataChannel::StateUpdate);
         let theme = use_theme();
         let request = radio.read().timetable_rebuild.clone();
-        let (primary, text_primary) = {
-            let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
-        };
+        let secondary = theme.read().colors.secondary;
 
         rect().width(Size::Fill).map(request, |el, request| {
             let (title, text) = if request.can_wait {
@@ -42,9 +39,10 @@ impl Component for RebuildPrompt {
                     .padding(12.0)
                     .spacing(10.0)
                     .corner_radius(6.0)
-                    .background(primary)
+                    .background(Color::WHITE)
+                    .border(Border::new().fill(secondary).width(2.0))
                     .shadow(card_shadow())
-                    .color(text_primary)
+                    .color(Color::BLACK)
                     .child(
                         label()
                             .font_size(16.0)
@@ -65,7 +63,7 @@ impl Component for RebuildPrompt {
                             })
                             .child(prompt_button(
                                 "Download",
-                                Some(text_primary.with_a(40)),
+                                Some(Color::BLACK.with_a(30)),
                                 move || {
                                     let _ = now.unbounded_send(RebuildAnswer::DownloadNow);
                                 },
