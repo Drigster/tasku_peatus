@@ -50,11 +50,21 @@ struct Upcoming<'a> {
 #[derive(Clone, PartialEq)]
 pub struct StopComponent {
     pub stop: StopRadius,
+    nearby: bool,
 }
 
 impl StopComponent {
     pub fn new(stop: StopRadius) -> Self {
-        Self { stop }
+        Self {
+            stop,
+            nearby: false,
+        }
+    }
+
+    /// Leaves out the kinds of transport hidden on the Nearby page.
+    pub fn nearby(mut self) -> Self {
+        self.nearby = true;
+        self
     }
 }
 
@@ -172,7 +182,7 @@ impl Component for StopComponent {
                     .spacing(4.0)
                     .padding((0.0, 4.0, 4.0, 4.0))
                     .overflow(Overflow::Clip)
-                    .child(StopDepartures::new(&self.stop)),
+                    .child(StopDepartures::new(&self.stop).nearby(self.nearby)),
             )
     }
 }
@@ -183,6 +193,7 @@ impl Component for StopComponent {
 pub struct StopDepartures {
     stop_id: String,
     siri_id: String,
+    nearby: bool,
 }
 
 impl StopDepartures {
@@ -190,7 +201,14 @@ impl StopDepartures {
         Self {
             stop_id: stop.stop_id.clone(),
             siri_id: stop.siri_id.clone(),
+            nearby: false,
         }
+    }
+
+    /// Whether to leave out the kinds of transport hidden on the Nearby page.
+    pub fn nearby(mut self, nearby: bool) -> Self {
+        self.nearby = nearby;
+        self
     }
 }
 
@@ -204,6 +222,7 @@ impl Component for StopDepartures {
         let depot_destinations = radio.slice(DataChannel::StopsUpdate, |s| {
             &s.transit_data.depot_destinations
         });
+        let filter = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.nearby);
         let primary = theme.read().colors.primary;
 
         // A stop whose timetable is still loading shows its live rows alone.
@@ -221,12 +240,16 @@ impl Component for StopDepartures {
             .unwrap_or_default();
 
         let departures = departures_slice.read();
-        let rows = build_rows(
+        let mut rows = build_rows(
             timetable,
             departures.get(&self.siri_id),
             &depot_destinations.read(),
             clock,
         );
+        if self.nearby {
+            let shown = filter.read().transport;
+            rows.retain(|(route_type, _)| shown.shows(route_type));
+        }
         log_first_rows(&rows);
 
         rect()

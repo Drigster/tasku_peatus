@@ -22,6 +22,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::utils::{
     preferences::app_cache_dir,
+    settings::ShownTransport,
     transit::{
         parsers::{
             routes::{DEPOT_DESTINATION_KEY, RouteType},
@@ -648,6 +649,7 @@ pub fn stops_near(
     lat: f64,
     lon: f64,
     radius_meters: f64,
+    transport: ShownTransport,
 ) -> rusqlite::Result<Vec<StopRadius>> {
     // A bounding box narrows it down through the index, then the exact
     // distance decides. The margin covers the box's flat-earth approximation.
@@ -663,14 +665,22 @@ pub fn stops_near(
          LEFT JOIN stop_sisters ss ON ss.stop_id = stops.id
          WHERE lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
            AND trim(id) != ''
-           AND EXISTS (SELECT 1 FROM variant_stops WHERE variant_stops.stop_id = stops.id)",
+           AND EXISTS (SELECT 1 FROM variant_stops vs
+                       JOIN variants v ON v.id = vs.variant_id
+                       WHERE vs.stop_id = stops.id
+                         AND CASE v.transport WHEN 'tram' THEN ?5
+                                              WHEN 'trol' THEN ?6
+                                              ELSE ?7 END)",
     )?;
     let rows = statement.query_map(
         params![
             lat - lat_delta,
             lat + lat_delta,
             lon - lon_delta,
-            lon + lon_delta
+            lon + lon_delta,
+            transport.trams,
+            transport.trolleybuses,
+            transport.buses,
         ],
         |row| {
             Ok((
@@ -1026,7 +1036,8 @@ mod tests {
     #[test]
     fn stops_near_are_served_ones_nearest_first() {
         let conn = test_fixtures::db();
-        let found = stops_near(&conn, CENTER.0, CENTER.1, 150.0).unwrap();
+        let found =
+            stops_near(&conn, CENTER.0, CENTER.1, 150.0, ShownTransport::default()).unwrap();
 
         let ids: Vec<&str> = found.iter().map(|stop| stop.stop_id.as_str()).collect();
         // 10003-1 (28 m) and area aK1 (111 m) are close but have no routes;
@@ -1046,14 +1057,19 @@ mod tests {
     #[test]
     fn a_wider_radius_reaches_further_stops() {
         let conn = test_fixtures::db();
-        let found = stops_near(&conn, CENTER.0, CENTER.1, 350.0).unwrap();
+        let found =
+            stops_near(&conn, CENTER.0, CENTER.1, 350.0, ShownTransport::default()).unwrap();
         assert_eq!(found.last().unwrap().stop_id, "10004-1");
     }
 
     #[test]
     fn nothing_near_a_point_far_from_every_stop() {
         let conn = test_fixtures::db();
-        assert!(stops_near(&conn, 58.0, 26.0, 150.0).unwrap().is_empty());
+        assert!(
+            stops_near(&conn, 58.0, 26.0, 150.0, ShownTransport::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     // --- search -----------------------------------------------------------
@@ -1397,7 +1413,7 @@ mod tests {
         replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
 
         assert!(
-            stops_near(&conn, CENTER.0, CENTER.1, 150.0)
+            stops_near(&conn, CENTER.0, CENTER.1, 150.0, ShownTransport::default())
                 .unwrap()
                 .is_empty()
         );
@@ -1659,6 +1675,29 @@ mod tests {
         assert_eq!(upgrade_for(1, &steps), Upgrade::Rebuild { version: 1 });
         assert_eq!(upgrade_for(2, &steps), Upgrade::Rebuild { version: 2 });
         assert_eq!(upgrade_for(3, &steps), Upgrade::Silent);
+    }
+
+    #[test]
+    fn nearby_stops_without_a_shown_kind_of_transport_are_left_out() {
+        let conn = test_fixtures::db();
+        let near = |transport| -> Vec<String> {
+            stops_near(&conn, CENTER.0, CENTER.1, 350.0, transport)
+                .unwrap()
+                .into_iter()
+                .map(|stop| stop.stop_id)
+                .collect()
+        };
+        let only = |trams, buses| ShownTransport {
+            trams,
+            buses,
+            trolleybuses: false,
+        };
+        let all = near(ShownTransport::default());
+        let (trams, buses) = (near(only(true, false)), near(only(false, true)));
+        assert!(!trams.is_empty() && !buses.is_empty());
+        assert!(trams.len() < all.len() || buses.len() < all.len());
+        assert!(trams.iter().chain(&buses).all(|id| all.contains(id)));
+        assert!(near(only(false, false)).is_empty());
     }
 
     #[test]

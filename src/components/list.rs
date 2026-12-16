@@ -1,5 +1,7 @@
 //! The rows of the More and Settings pages.
 
+use std::borrow::Cow;
+
 use freya::{icons::lucide, prelude::*};
 
 use crate::components::card_shadow;
@@ -42,8 +44,8 @@ impl Component for ListCard {
 /// it has one, and an icon at the end, such as for what pressing it does.
 pub fn list_row(
     icon: Option<Bytes>,
-    name: &'static str,
-    value: Option<&'static str>,
+    name: impl Into<Cow<'static, str>>,
+    value: Option<Cow<'static, str>>,
     end_icon: Option<Bytes>,
     on_press: impl Fn() + 'static,
 ) -> Element {
@@ -55,7 +57,7 @@ pub fn list_row(
 
 /// A [`list_row`] for one of several options, with a tick on the selected one.
 pub fn list_option_row(
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     selected: bool,
     on_press: impl Fn() + 'static,
 ) -> Element {
@@ -80,12 +82,12 @@ const ON_COLOR: Color = Color::from_rgb(49, 161, 218);
 
 /// A [`list_row`] with a switch at the end. Pressing anywhere on it switches.
 pub fn list_toggle_row(
-    icon: Bytes,
-    name: &'static str,
+    icon: Option<Bytes>,
+    name: impl Into<Cow<'static, str>>,
     on: bool,
     on_press: impl Fn() + 'static,
 ) -> Element {
-    row(Some(icon), name, on_press)
+    row(icon, name, on_press)
         .child(
             rect()
                 .width(Size::px(44.0))
@@ -110,7 +112,11 @@ pub fn list_toggle_row(
 }
 
 /// The part every row has: its icon and name, with room after them.
-fn row(icon: Option<Bytes>, name: &'static str, on_press: impl Fn() + 'static) -> Rect {
+fn row(
+    icon: Option<Bytes>,
+    name: impl Into<Cow<'static, str>>,
+    on_press: impl Fn() + 'static,
+) -> Rect {
     rect()
         .width(Size::Fill)
         .height(Size::px(56.0))

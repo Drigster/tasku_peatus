@@ -1,4 +1,4 @@
-use std::{rc::Rc, time::Duration};
+use std::{borrow::Cow, rc::Rc, time::Duration};
 
 use freya::{
     icons::lucide,
@@ -11,7 +11,7 @@ use crate::{
     launch_config::{Data, DataChannel},
     utils::{
         log_file,
-        settings::{self, Language, LiveTimes, NearbyDistance, StartPage},
+        settings::{self, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage},
     },
 };
 
@@ -38,6 +38,9 @@ struct Setting {
     icon: Bytes,
     name: &'static str,
     options: Vec<SettingOption>,
+    /// Whether more than one option can be selected. Each is a switch then, and
+    /// the last one on stays on.
+    many: bool,
 }
 
 #[derive(Clone)]
@@ -82,14 +85,59 @@ impl Setting {
             icon,
             name,
             options,
+            many: false,
         }
     }
 
-    fn current(&self) -> &'static str {
-        self.options
+    /// The kinds of transport the Nearby page lists.
+    fn transport(settings: &SettingsSlice) -> Self {
+        type Field = fn(&mut ShownTransport) -> &mut bool;
+        let kinds: [(&'static str, Field); 3] = [
+            ("Buses", |shown| &mut shown.buses),
+            ("Trams", |shown| &mut shown.trams),
+            ("Trolleybuses", |shown| &mut shown.trolleybuses),
+        ];
+        let mut current = settings.read().nearby.transport;
+        let options = kinds
+            .into_iter()
+            .map(|(name, field)| {
+                let settings = settings.clone();
+                SettingOption {
+                    name,
+                    selected: *field(&mut current),
+                    select: Rc::new(move || {
+                        let mut shown = settings.peek().nearby.transport;
+                        let on = !*field(&mut shown);
+                        *field(&mut shown) = on;
+                        if !(shown.buses || shown.trams || shown.trolleybuses) {
+                            return;
+                        }
+                        log::info!("{name} nearby: {}", on_off(on));
+                        change_settings(&settings, |s| s.nearby.transport = shown);
+                    }),
+                }
+            })
+            .collect();
+        Self {
+            icon: lucide::bus(),
+            name: "Transport",
+            options,
+            many: true,
+        }
+    }
+
+    /// The selected option, or options.
+    fn current(&self) -> Cow<'static, str> {
+        if self.many && self.options.iter().all(|option| option.selected) {
+            return "All".into();
+        }
+        let selected: Vec<&str> = self
+            .options
             .iter()
-            .find(|option| option.selected)
-            .map_or("", |option| option.name)
+            .filter(|option| option.selected)
+            .map(|option| option.name)
+            .collect();
+        selected.join(", ").into()
     }
 }
 
@@ -134,9 +182,10 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
                     "Nearby distance",
                     &NearbyDistance::ALL,
                     NearbyDistance::name,
-                    |s| s.nearby_distance,
-                    |s, distance| s.nearby_distance = distance,
+                    |s| s.nearby.distance,
+                    |s, distance| s.nearby.distance = distance,
                 ),
+                Setting::transport(settings),
                 Setting::new(
                     settings,
                     lucide::clock(),
@@ -259,7 +308,7 @@ fn setting_row(
     {
         let is_on = on.selected;
         let select = if is_on { &off.select } else { &on.select }.clone();
-        return list_toggle_row(setting.icon, setting.name, is_on, move || select());
+        return list_toggle_row(Some(setting.icon), setting.name, is_on, move || select());
     }
     let name = setting.name;
     let current = setting.current();
@@ -277,13 +326,16 @@ fn setting_row(
 }
 
 /// The sheet with the options of the setting being changed. Picking one closes
-/// it.
+/// it, unless more than one can be picked.
 fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
     let options = setting
         .options
         .iter()
         .map(|option| {
             let select = option.select.clone();
+            if setting.many {
+                return list_toggle_row(None, option.name, option.selected, move || select());
+            }
             list_option_row(option.name, option.selected, move || {
                 let mut open = open;
                 select();

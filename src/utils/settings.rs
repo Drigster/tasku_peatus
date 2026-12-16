@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::utils::preferences::app_data_dir;
+use crate::utils::{preferences::app_data_dir, transit::parsers::routes::RouteType};
 
 /// Missing fields get their defaults, so files from older versions load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,7 +19,7 @@ pub struct Settings {
     /// `None` follows the system's language.
     pub language: Option<Language>,
     pub start_page: StartPage,
-    pub nearby_distance: NearbyDistance,
+    pub nearby: NearbyFilter,
     pub live_times: LiveTimes,
     /// Whether to ask GitHub for a newer version when the app starts.
     pub check_updates: bool,
@@ -43,7 +43,7 @@ impl Default for Settings {
         Self {
             language: None,
             start_page: StartPage::default(),
-            nearby_distance: NearbyDistance::default(),
+            nearby: NearbyFilter::default(),
             live_times: LiveTimes::default(),
             check_updates: true,
             developer_mode: false,
@@ -70,6 +70,45 @@ impl StartPage {
             Self::Nearby => "Nearby",
             Self::Favourites => "Favourites",
             Self::Search => "Search",
+        }
+    }
+}
+
+/// Which stops and routes the Nearby page lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NearbyFilter {
+    pub distance: NearbyDistance,
+    pub transport: ShownTransport,
+}
+
+/// The kinds of transport the Nearby page lists. The settings page keeps at
+/// least one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShownTransport {
+    /// Also anything that is neither a tram nor a trolleybus.
+    pub buses: bool,
+    pub trams: bool,
+    pub trolleybuses: bool,
+}
+
+impl Default for ShownTransport {
+    fn default() -> Self {
+        Self {
+            buses: true,
+            trams: true,
+            trolleybuses: true,
+        }
+    }
+}
+
+impl ShownTransport {
+    pub fn shows(self, route: &RouteType) -> bool {
+        match route {
+            RouteType::Tram(_) => self.trams,
+            RouteType::Trol(_) => self.trolleybuses,
+            _ => self.buses,
         }
     }
 }
@@ -207,7 +246,13 @@ mod tests {
             let settings = Settings {
                 language,
                 start_page: StartPage::Favourites,
-                nearby_distance: NearbyDistance::Far,
+                nearby: NearbyFilter {
+                    distance: NearbyDistance::Far,
+                    transport: ShownTransport {
+                        trams: false,
+                        ..ShownTransport::default()
+                    },
+                },
                 live_times: LiveTimes::ClockTime,
                 check_updates: false,
                 developer_mode: true,
@@ -238,6 +283,19 @@ mod tests {
         assert!(settings(true, true).detailed_log());
         assert!(!settings(true, false).detailed_log());
         assert!(!settings(false, true).detailed_log());
+    }
+
+    #[test]
+    fn every_route_belongs_to_one_kind_of_transport() {
+        let only_buses = ShownTransport {
+            trams: false,
+            trolleybuses: false,
+            ..ShownTransport::default()
+        };
+        assert!(only_buses.shows(&RouteType::Bus("5".into())));
+        assert!(only_buses.shows(&RouteType::NightBus("91".into())));
+        assert!(!only_buses.shows(&RouteType::Tram("T1".into())));
+        assert!(!only_buses.shows(&RouteType::Trol("83".into())));
     }
 
     #[test]
