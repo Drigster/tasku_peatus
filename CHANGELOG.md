@@ -6,6 +6,15 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Outdated timetable warning:** a card like the offline one says when the app couldn't
+  check for a newer timetable. Only one of the two shows at a time.
+
+### Changed
+
+- **Checks for a newer timetable when you return to the app,** not only when it starts.
+
 ### Fixed
 
 - **Outdated timetables:** the app could keep an old timetable after a new one came out,
