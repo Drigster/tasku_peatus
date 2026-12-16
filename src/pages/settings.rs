@@ -18,7 +18,7 @@ use crate::{
 type SettingsSlice = RadioSliceMut<Data, settings::Settings, DataChannel>;
 
 /// Changes the settings, puts them into effect and saves them.
-fn change(settings: &SettingsSlice, change: impl FnOnce(&mut settings::Settings)) {
+fn change_settings(settings: &SettingsSlice, change: impl FnOnce(&mut settings::Settings)) {
     let mut settings = settings.clone();
     let mut updated = settings.peek().clone();
     change(&mut updated);
@@ -73,7 +73,7 @@ impl Setting {
                             return;
                         }
                         log::info!("{name} set to {}", value_name(value));
-                        change(&settings, |s| set(s, value));
+                        change_settings(&settings, |s| set(s, value));
                     }),
                 }
             })
@@ -205,6 +205,11 @@ impl Component for Settings {
         // The setting last opened, kept while its sheet slides away.
         let picking = use_state(|| None::<&'static str>);
         let sheet_open = use_state(|| false);
+        let mut page_height = use_state(|| 0.0_f32);
+        let mut list_height = use_state(|| 0.0_f32);
+        // Keeps the version at the bottom of the page, or after the last card
+        // once they don't all fit.
+        let gap = (*page_height.read() - *list_height.read() - VERSION_HEIGHT).max(0.0);
 
         use_hook(|| log::info!("Opened the settings page"));
 
@@ -218,19 +223,26 @@ impl Component for Settings {
 
         let mut list = rect().width(Size::Fill).padding(8.0).spacing(8.0);
         for (title, settings) in groups {
-            list = list.child(section_title(title)).child(ListCard(
-                settings
-                    .into_iter()
-                    .map(|setting| setting_row(setting, picking, sheet_open))
-                    .collect(),
-            ));
+            let rows: Vec<Element> = settings
+                .into_iter()
+                .map(|setting| setting_row(setting, picking, sheet_open))
+                .collect();
+            list = list.child(section_title(title)).child(ListCard(rows));
         }
 
         rect()
             .expanded()
-            .content(Content::Flex)
-            .child(ScrollView::new().height(Size::flex(1.0)).child(list))
-            .child(Version)
+            .on_sized(move |e: Event<SizedEventData>| {
+                page_height.set_if_modified(e.area.height());
+            })
+            .child(
+                ScrollView::new()
+                    .child(list.on_sized(move |e: Event<SizedEventData>| {
+                        list_height.set_if_modified(e.area.height());
+                    }))
+                    .child(rect().height(Size::px(gap)))
+                    .child(Version),
+            )
             .maybe_child(sheet)
     }
 }
@@ -288,6 +300,9 @@ fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
     )
 }
 
+/// How much room the version takes.
+const VERSION_HEIGHT: f32 = 44.0;
+
 /// How many quick presses on the version switch developer mode on.
 const DEVELOPER_PRESSES: u32 = 7;
 
@@ -298,7 +313,7 @@ const PRESSES_LEFT_SHOWN: u32 = 3;
 /// How long after the last press the count starts over.
 const PRESS_PAUSE: Duration = Duration::from_millis(1500);
 
-/// The app's version, faint at the bottom of the page. Pressing it repeatedly
+/// The app's version, faint, after all the settings. Pressing it repeatedly
 /// switches developer mode on.
 #[derive(PartialEq)]
 struct Version;
@@ -324,7 +339,7 @@ impl Component for Version {
 
         rect()
             .width(Size::Fill)
-            .padding(12.0)
+            .height(Size::px(VERSION_HEIGHT))
             .center()
             .on_press(move |_| {
                 if settings.peek().developer_mode {
@@ -334,7 +349,7 @@ impl Component for Version {
                 if count >= DEVELOPER_PRESSES {
                     presses.set(0);
                     log::info!("Developer mode switched on");
-                    change(&settings, |s| s.developer_mode = true);
+                    change_settings(&settings, |s| s.developer_mode = true);
                     return;
                 }
                 presses.set(count);
