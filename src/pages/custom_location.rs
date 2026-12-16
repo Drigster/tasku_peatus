@@ -1,7 +1,5 @@
 use freya::{
-    prelude::*,
-    radio::{IntoWritable, use_radio},
-    router::RouterContext,
+    clipboard::Clipboard, icons::lucide, prelude::*, radio::use_radio, router::RouterContext,
 };
 
 use crate::{
@@ -42,6 +40,18 @@ impl Component for CustomLocation {
             RouterContext::get().go_back();
         };
 
+        // Both coordinates pasted into one field go to the field of each.
+        let fill = move |mut field: State<String>, text: String, pasted: bool| {
+            let (mut latitude, mut longitude) = (latitude, longitude);
+            match split_pair(&text) {
+                Some((lat, lon)) if pasted => {
+                    latitude.set(lat.to_string());
+                    longitude.set(lon.to_string());
+                }
+                _ => field.set(text),
+            }
+        };
+
         let (background, color) = {
             let theme = theme.read();
             (theme.colors.primary, theme.colors.text_primary)
@@ -50,14 +60,23 @@ impl Component for CustomLocation {
             .expanded()
             .padding(8.0)
             .spacing(8.0)
-            .child(field("Latitude", "59.4370", latitude, background, color))
-            .child(field("Longitude", "24.7536", longitude, background, color))
+            .child(field(
+                "Latitude", "59.4370", latitude, fill, background, color,
+            ))
+            .child(field(
+                "Longitude",
+                "24.7536",
+                longitude,
+                fill,
+                background,
+                color,
+            ))
             .child(
                 label()
                     .width(Size::Fill)
                     .font_size(13.0)
                     .color(Color::WHITE)
-                    .text("You can also paste both, latitude first, into either field."),
+                    .text("Pasting both, latitude first, fills in both fields."),
             )
             .child(
                 rect()
@@ -86,6 +105,7 @@ fn field(
     name: &'static str,
     example: &'static str,
     value: State<String>,
+    fill: impl Fn(State<String>, String, bool) + Copy + 'static,
     background: Color,
     color: Color,
 ) -> Element {
@@ -101,18 +121,57 @@ fn field(
                 .text(name),
         )
         .child(
-            Input::new(value.into_writable())
-                .placeholder(example)
-                .on_pre_key_down(input_keys)
+            rect()
                 .width(Size::Fill)
-                .padding(Gaps::new(14.0, 12.0, 14.0, 12.0))
-                .corner_radius(6.0)
-                .background(background)
-                .focus_background(background)
+                .horizontal()
+                .content(Content::Flex)
+                .cross_align(Alignment::Center)
+                .spacing(8.0)
+                .child(
+                    Input::new(WritableSetter::new(value, move |text: String| {
+                        let pasted = is_paste(&value.peek(), &text);
+                        fill(value, text, pasted);
+                    }))
+                    .placeholder(example)
+                    .on_pre_key_down(input_keys)
+                    .width(Size::flex(1.0))
+                    .padding(Gaps::new(14.0, 12.0, 14.0, 12.0))
+                    .corner_radius(6.0)
+                    .background(background)
+                    .focus_background(background)
+                    .color(color)
+                    .placeholder_color(PLACEHOLDER_COLOR)
+                    .border_fill(Color::TRANSPARENT)
+                    .focus_border_fill(Color::from_rgb(30, 110, 160)),
+                )
+                .child(paste_button(
+                    move |text| fill(value, text, true),
+                    background,
+                    color,
+                )),
+        )
+        .into_element()
+}
+
+/// Passes on the text on the clipboard, to replace what is in the field: Freya's fields
+/// have no menu to paste from on a phone. Beside the field, not in it, where
+/// pressing it would open the keyboard.
+fn paste_button(on_paste: impl Fn(String) + 'static, background: Color, color: Color) -> Element {
+    rect()
+        .width(Size::px(48.0))
+        .height(Size::px(48.0))
+        .center()
+        .corner_radius(6.0)
+        .background(background)
+        .on_press(move |_| match Clipboard::get() {
+            Ok(text) => on_paste(text.trim().to_string()),
+            Err(e) => log::warn!("Could not paste: {e:?}"),
+        })
+        .child(
+            SvgViewer::new(lucide::clipboard_paste())
                 .color(color)
-                .placeholder_color(PLACEHOLDER_COLOR)
-                .border_fill(Color::TRANSPARENT)
-                .focus_border_fill(Color::from_rgb(30, 110, 160)),
+                .width(Size::px(22.0))
+                .height(Size::px(22.0)),
         )
         .into_element()
 }
@@ -126,16 +185,28 @@ fn parse_location(latitude: &str, longitude: &str) -> Option<(f64, f64)> {
     ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
 }
 
+/// Whether a field going from `old` to `new` was pasted into, with Ctrl+V or
+/// from the keyboard's own clipboard: typing adds one character at a time.
+fn is_paste(old: &str, new: &str) -> bool {
+    new.chars().count() > old.chars().count() + 1
+}
+
+fn parse_pair(text: &str) -> Option<(f64, f64)> {
+    let (lat, lon) = split_pair(text)?;
+    Some((parse_degrees(lat)?, parse_degrees(lon)?))
+}
+
 /// Two numbers with decimal points. Without them, "59,437" could be one number
 /// with a decimal comma.
-fn parse_pair(text: &str) -> Option<(f64, f64)> {
+fn split_pair(text: &str) -> Option<(&str, &str)> {
     let parts: Vec<&str> = text
         .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
         .filter(|part| !part.is_empty())
         .collect();
     match parts.as_slice() {
-        [lat, lon] if lat.contains('.') && lon.contains('.') => {
-            Some((parse_degrees(lat)?, parse_degrees(lon)?))
+        [lat, lon] if [lat, lon].iter().all(|part| part.contains('.')) => {
+            parse_degrees(lat).and(parse_degrees(lon))?;
+            Some((lat, lon))
         }
         _ => None,
     }
@@ -168,6 +239,29 @@ mod tests {
         assert_eq!(parse_location("59.437, 24.7536", ""), PLACE);
         assert_eq!(parse_location("59.437 24.7536", "1"), PLACE);
         assert_eq!(parse_location("", "59.437,24.7536"), PLACE);
+    }
+
+    #[test]
+    fn a_pasted_pair_is_split_as_written() {
+        for text in ["59.4370, 24.7536", "59.4370;24.7536", "59.4370 24.7536"] {
+            assert_eq!(split_pair(text), Some(("59.4370", "24.7536")), "{text}");
+        }
+        for text in [
+            "59.4370",
+            "59,4370",
+            "59.4370, 24",
+            "Viru 2.5, 3.5",
+            "a.b, c.d",
+        ] {
+            assert_eq!(split_pair(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn typing_is_not_pasting() {
+        assert!(!is_paste("59.4370, 24.", "59.4370, 24.7"));
+        assert!(!is_paste("59.4370", "59.437"));
+        assert!(is_paste("", "59.4370, 24.7536"));
     }
 
     #[test]
