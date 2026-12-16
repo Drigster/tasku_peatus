@@ -131,6 +131,18 @@ mod tests {
     }
 
     fn count(language: Language, id: &str, count: u32) -> String {
+        format(language, id, &[("count", count), ("number", count)])
+    }
+
+    fn kilometers(language: Language, whole: u32, tenth: u32) -> String {
+        format(
+            language,
+            "kilometers",
+            &[("whole", whole), ("tenth", tenth)],
+        )
+    }
+
+    fn format(language: Language, id: &str, values: &[(&'static str, u32)]) -> String {
         let (_, text) = ALL.iter().find(|(other, _)| *other == language).unwrap();
         let mut bundle = FluentBundle::new(vec![language.id()]);
         bundle.set_use_isolating(false);
@@ -138,8 +150,9 @@ mod tests {
             .add_resource(FluentResource::try_new(text.to_string()).unwrap())
             .unwrap();
         let mut args = FluentArgs::new();
-        args.set("count", count);
-        args.set("number", count);
+        for (name, value) in values {
+            args.set(*name, *value);
+        }
         let pattern = bundle.get_message(id).unwrap().value().unwrap();
         let mut errors = Vec::new();
         let shown = bundle.format_pattern(pattern, Some(&args), &mut errors);
@@ -199,6 +212,15 @@ mod tests {
         assert_eq!(count(Russian, "in-minutes", 21), "через 21 минуту");
         assert_eq!(count(Estonian, "month", 3), "märts");
         assert_eq!(count(English, "month", 12), "Dec");
+    }
+
+    #[test]
+    fn kilometers_leave_out_a_zero_tenth() {
+        use Language::*;
+        assert_eq!(kilometers(English, 5, 0), "5 km");
+        assert_eq!(kilometers(English, 1, 5), "1.5 km");
+        assert_eq!(kilometers(Estonian, 1, 5), "1,5 km");
+        assert_eq!(kilometers(Russian, 2, 1), "2,1 км");
     }
 
     #[test]

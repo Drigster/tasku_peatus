@@ -57,6 +57,10 @@ location-disabled = Геолокация выключена
 waiting-for-location = Определяем местоположение
 location-error = Ошибка: { $error }
 timetables-failed = Не удалось загрузить расписание. Проверьте подключение к интернету.
+no-stops-within = В радиусе { $distance } остановок нет
+find-closest = Найти ближайшую
+searching-within = Ищем в радиусе { $distance }…
+closest-stops = В радиусе { $nearby } остановок нет. Показаны ближайшие, до { $distance }.
 no-favourites = В избранном пока пусто. Чтобы добавить остановку, нажмите ☆ рядом с ней.
 favourites-missing = Ваших избранных остановок нет в текущем расписании.
 
@@ -110,6 +114,10 @@ system-language = Как в системе
 start-page = При запуске
 nearby-distance = Радиус поиска
 meters = { $count } м
+kilometers = { $whole }{ $tenth ->
+        [0] {""}
+       *[other] ,{ $tenth }
+    } км
 transport = Транспорт
 all-transport = Весь
 buses = Автобусы

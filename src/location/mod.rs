@@ -92,7 +92,7 @@ fn log_position(lat: f64, lng: f64, accuracy: f32) {
 }
 
 /// Distance in metres, flat-earth: plenty for tens of metres.
-fn distance_meters(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
+pub fn distance_meters(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
     let dy = (lat2 - lat1) * 111_320.0;
     let dx = (lng2 - lng1) * 111_320.0 * lat1.to_radians().cos();
     (dx * dx + dy * dy).sqrt()

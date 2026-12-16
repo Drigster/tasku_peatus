@@ -41,6 +41,10 @@ location-disabled = Asukoht on välja lülitatud
 waiting-for-location = Asukoha ootamine
 location-error = Viga: { $error }
 timetables-failed = Sõiduplaane ei saanud laadida. Kontrolli internetiühendust.
+no-stops-within = { $distance } raadiuses peatusi pole
+find-closest = Leia lähim
+searching-within = Otsin { $distance } raadiuses…
+closest-stops = { $nearby } raadiuses peatusi pole. Näitan lähimaid, kuni { $distance }.
 no-favourites = Lemmikuid veel pole. Lisamiseks puuduta peatuse juures märki ☆.
 favourites-missing = Sinu lemmikpeatusi praeguses sõiduplaanis pole.
 
@@ -94,6 +98,10 @@ system-language = Süsteemi keel
 start-page = Avaleht
 nearby-distance = Läheduse kaugus
 meters = { $count } m
+kilometers = { $whole }{ $tenth ->
+        [0] {""}
+       *[other] ,{ $tenth }
+    } km
 transport = Transport
 all-transport = Kõik
 buses = Bussid

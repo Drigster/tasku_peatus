@@ -55,6 +55,10 @@ location-disabled = Location is disabled
 waiting-for-location = Waiting for location
 location-error = Error: { $error }
 timetables-failed = Can't load timetables. Check your internet connection.
+no-stops-within = No stops within { $distance }
+find-closest = Find closest
+searching-within = Searching within { $distance }…
+closest-stops = No stops within { $nearby }. Showing the closest, within { $distance }.
 no-favourites = No favourites yet. Tap ☆ on a stop to add it.
 favourites-missing = Your favourite stops aren't in the current timetable.
 
@@ -109,6 +113,10 @@ system-language = System
 start-page = Start page
 nearby-distance = Nearby distance
 meters = { $count } m
+kilometers = { $whole }{ $tenth ->
+        [0] {""}
+       *[other] .{ $tenth }
+    } km
 transport = Transport
 all-transport = All
 buses = Buses
