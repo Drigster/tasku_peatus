@@ -9,7 +9,7 @@ use freya::{
 use crate::{
     app::Route,
     launch_config::{Data, DataChannel},
-    utils::log_file,
+    utils::{language::tr, log_file},
 };
 
 /// Which session's log the page shows; see [`Data::shown_log`].
@@ -101,9 +101,9 @@ impl Component for Logs {
         };
 
         let lines: Vec<Element> = match &*text.read() {
-            None => vec![message("Loading…", text_primary)],
-            Some(Err(e)) => vec![message(&format!("Can't read the log: {e}"), text_primary)],
-            Some(Ok(text)) if text.is_empty() => vec![message("The log is empty", text_primary)],
+            None => vec![message(&tr!("loading"), text_primary)],
+            Some(Err(e)) => vec![message(&tr!("log-failed", error: e.as_str()), text_primary)],
+            Some(Ok(text)) if text.is_empty() => vec![message(&tr!("log-empty"), text_primary)],
             Some(Ok(text)) => text
                 .lines()
                 .map(|line| {

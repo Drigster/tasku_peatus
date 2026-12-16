@@ -9,7 +9,7 @@ use freya::{
 use crate::{
     components::{Loader, SearchResult, input_keys},
     launch_config::DataChannel,
-    utils::{search::SearchIndex, transit::db},
+    utils::{language::tr, search::SearchIndex, transit::db},
 };
 
 /// Size of the text typed in the search box.
@@ -106,13 +106,11 @@ impl Component for Search {
 
         let content = match &index {
             None => centred(Some(Loader.into_element()), None),
-            Some(_) if typed.trim().is_empty() => {
-                centred(None, Some("Search by stop name or number"))
-            }
+            Some(_) if typed.trim().is_empty() => centred(None, Some(tr!("search-hint"))),
             Some(index) => {
                 let found = index.search(&typed);
                 if found.is_empty() {
-                    centred(None, Some("No stops found"))
+                    centred(None, Some(tr!("no-stops-found")))
                 } else {
                     ScrollView::new()
                         .width(Size::Fill)
@@ -139,7 +137,7 @@ impl Component for Search {
                     .font_size(SEARCH_FONT_SIZE)
                     .child({
                         let input = Input::new(query.into_writable())
-                            .placeholder("Stop name or number")
+                            .placeholder(tr!("search-placeholder"))
                             .on_pre_key_down(input_keys)
                             // Coming back to a search, its results show first.
                             .auto_focus(typed.is_empty())
@@ -193,7 +191,7 @@ impl Component for Search {
 }
 
 /// A loader and/or a message in the middle of the page.
-fn centred(loader: Option<Element>, message: Option<&str>) -> Element {
+fn centred(loader: Option<Element>, message: Option<String>) -> Element {
     rect()
         .expanded()
         .center()
@@ -207,7 +205,7 @@ fn centred(loader: Option<Element>, message: Option<&str>) -> Element {
                     label()
                         .width(Size::Fill)
                         .text_align(TextAlign::Center)
-                        .text(message.to_string()),
+                        .text(message),
                 )
                 .into_element()
         }))

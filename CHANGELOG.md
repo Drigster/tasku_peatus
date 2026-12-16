@@ -10,6 +10,8 @@ All notable changes to Tasku Peatus. The format follows
 
 - **Outdated timetable warning:** a card like the offline one says when the app couldn't
   check for a newer timetable. Only one of the two shows at a time.
+- **Estonian and Russian:** the app follows the phone's language, or the one chosen in the
+  settings. Stop names and announcements stay as the city publishes them.
 - **More tab:** holds the settings. The app's version is after the settings.
 - **Developer mode:** tap the version seven times to switch it on. It shows the logs in the
   More tab, and adds settings for a more detailed log, showing stop ids and pretending to be

@@ -10,7 +10,8 @@ use crate::{
     launch_config::DataChannel,
     utils::{
         self,
-        notices::{self, Inline, Loaded, Notice, NoticeKind},
+        language::tr,
+        notices::{self, Inline, Loaded, Notice, NoticeKind, Period},
     },
 };
 
@@ -109,9 +110,9 @@ impl Component for Notices {
                     .center()
                     .spacing(12.0)
                     .color(Color::WHITE)
-                    .child(label().text("Could not load the announcements."))
+                    .child(label().text(tr!("notices-failed")))
                     .child(prompt_button(
-                        "Try again",
+                        tr!("try-again"),
                         Some(Color::WHITE.with_a(40)),
                         load,
                     ))
@@ -122,7 +123,7 @@ impl Component for Notices {
                     centred(
                         label()
                             .color(Color::WHITE)
-                            .text("No announcements right now.")
+                            .text(tr!("no-notices"))
                             .into_element(),
                     )
                 } else {
@@ -160,12 +161,12 @@ fn centred(child: Element) -> Element {
 fn notice_list(notices: &[Notice]) -> Vec<Element> {
     let mut elements = Vec::new();
     if notices.first().is_some_and(|notice| !notice.current) {
-        elements.push(section_note("No current announcements."));
+        elements.push(section_note(tr!("no-current-notices")));
     }
     let mut earlier_shown = false;
     for notice in notices {
         if !notice.current && !earlier_shown {
-            elements.push(section_heading("Earlier"));
+            elements.push(section_heading(tr!("earlier-notices")));
             earlier_shown = true;
         }
         elements.push(
@@ -178,7 +179,16 @@ fn notice_list(notices: &[Notice]) -> Vec<Element> {
     elements
 }
 
-fn section_heading(text: &'static str) -> Element {
+fn period_text(period: &Period) -> Option<String> {
+    match (&period.start, &period.end) {
+        (Some(start), Some(end)) => Some(format!("{start} – {end}")),
+        (Some(start), None) => Some(tr!("period-from", date: start.as_str())),
+        (None, Some(end)) => Some(tr!("period-until", date: end.as_str())),
+        (None, None) => None,
+    }
+}
+
+fn section_heading(text: String) -> Element {
     label()
         .margin((8.0, 4.0, 0.0, 4.0))
         .font_size(15.0)
@@ -188,7 +198,7 @@ fn section_heading(text: &'static str) -> Element {
         .into_element()
 }
 
-fn section_note(text: &'static str) -> Element {
+fn section_note(text: String) -> Element {
     label()
         .margin((4.0, 4.0, 0.0, 4.0))
         .font_size(14.0)
@@ -243,8 +253,8 @@ impl Component for NoticeCard {
 
         let disruption = notice.kind == NoticeKind::Disruption;
         let kind_label = match notice.kind {
-            NoticeKind::Disruption => "Disruption",
-            NoticeKind::Announcement => "Announcement",
+            NoticeKind::Disruption => tr!("disruption"),
+            NoticeKind::Announcement => tr!("announcement"),
         };
 
         // The shadow is on the card itself: a `shadow_behind` element fills
@@ -316,8 +326,8 @@ impl Component for NoticeCard {
                                     } else {
                                         Span::new(kind_label)
                                     })
-                                    .maybe(!notice.period.is_empty(), |line| {
-                                        line.span(format!(" · {}", notice.period))
+                                    .map(period_text(&notice.period), |line, period| {
+                                        line.span(format!(" · {}", period))
                                     }),
                             )
                             // Unread when the tab was opened.
@@ -390,7 +400,7 @@ fn new_tag() -> Element {
                 .font_size(11.0)
                 .font_weight(FontWeight::BOLD)
                 .color(Color::WHITE)
-                .text("New"),
+                .text(tr!("new-notice")),
         )
         .into_element()
 }

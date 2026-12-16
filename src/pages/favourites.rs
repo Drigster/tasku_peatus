@@ -3,6 +3,7 @@ use freya::{prelude::*, radio::use_radio};
 use crate::{
     components::{Loader, StopComponent},
     launch_config::DataChannel,
+    utils::language::tr,
 };
 
 /// The favourite stops wherever the user is, nearest first, as the same cards
@@ -16,23 +17,20 @@ impl Component for Favourites {
         let ready = radio.slice(DataChannel::StopsUpdate, |s| {
             &s.transit_data.timetable_ready
         });
-        let timetable_error = radio.slice(DataChannel::StateUpdate, |s| &s.timetable_error);
+        let timetables_failed = radio.slice(DataChannel::StateUpdate, |s| &s.timetables_failed);
 
         let data = radio.read();
         let stops = &data.transit_data.favourite_stops;
 
         let content = if !*ready.read() {
-            centred(Some(Loader.into_element()), timetable_error.read().clone())
+            centred(
+                Some(Loader.into_element()),
+                timetables_failed.read().then(|| tr!("timetables-failed")),
+            )
         } else if data.favourites.is_empty() {
-            centred(
-                None,
-                Some("No favourites yet. Tap ☆ on a stop to add it.".to_string()),
-            )
+            centred(None, Some(tr!("no-favourites")))
         } else if stops.is_empty() {
-            centred(
-                None,
-                Some("Your favourite stops aren't in the current timetable.".to_string()),
-            )
+            centred(None, Some(tr!("favourites-missing")))
         } else {
             ScrollView::new()
                 .width(Size::Fill)

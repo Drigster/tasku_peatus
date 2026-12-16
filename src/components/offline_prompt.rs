@@ -3,6 +3,7 @@ use freya::{icons::lucide, prelude::*, radio::use_radio};
 use crate::{
     components::{card_shadow, prompt_button},
     launch_config::DataChannel,
+    utils::language::tr,
 };
 
 /// What the prompt warns about.
@@ -33,29 +34,25 @@ impl Warning {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Warning::Offline => "You're offline",
-            Warning::Outdated => "Timetable might be outdated",
+            Warning::Offline => tr!("offline"),
+            Warning::Outdated => tr!("outdated"),
         }
     }
 
-    fn details(self) -> &'static str {
+    fn details(self) -> String {
         match self {
-            Warning::Offline => {
-                "Showing the saved timetables and announcements. Live departures come back once you're online."
-            }
-            Warning::Outdated => {
-                "Couldn't check for a newer timetable, so the saved one is shown. Underlined times might be wrong."
-            }
+            Warning::Offline => tr!("offline-details"),
+            Warning::Outdated => tr!("outdated-details"),
         }
     }
 
     /// The one line left when hidden.
-    fn short(self) -> &'static str {
+    fn short(self) -> String {
         match self {
-            Warning::Offline => "Offline · showing saved data",
-            Warning::Outdated => "Timetable might be outdated",
+            Warning::Offline => tr!("offline-short"),
+            Warning::Outdated => tr!("outdated"),
         }
     }
 }
@@ -146,7 +143,7 @@ impl Component for OfflinePrompt {
                         .width(Size::Fill)
                         .horizontal()
                         .main_align(Alignment::End)
-                        .child(prompt_button("Hide", None, move || {
+                        .child(prompt_button(tr!("hide"), None, move || {
                             let mut collapsed = collapsed;
                             collapsed.set(Some(warning));
                         })),

@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::utils::{preferences::app_data_dir, transit::parsers::routes::RouteType};
+use crate::utils::{language::tr, preferences::app_data_dir, transit::parsers::routes::RouteType};
 
 /// Missing fields get their defaults, so files from older versions load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,11 +93,11 @@ pub enum StartPage {
 impl StartPage {
     pub const ALL: [Self; 3] = [Self::Nearby, Self::Favourites, Self::Search];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Nearby => "Nearby",
-            Self::Favourites => "Favourites",
-            Self::Search => "Search",
+            Self::Nearby => tr!("nearby"),
+            Self::Favourites => tr!("favourites"),
+            Self::Search => tr!("search"),
         }
     }
 }
@@ -167,15 +167,15 @@ impl FixedPlace {
         Self::Tartu,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Viru => "Viru",
-            Self::BaltiJaam => "Balti jaam",
-            Self::Ulemiste => "Ülemiste",
-            Self::VaikeOismae => "Väike-Õismäe",
-            Self::Nomme => "Nõmme",
-            Self::Tartu => "Tartu (no stops)",
-            Self::Custom => "Custom",
+            Self::Viru => "Viru".into(),
+            Self::BaltiJaam => "Balti jaam".into(),
+            Self::Ulemiste => "Ülemiste".into(),
+            Self::VaikeOismae => "Väike-Õismäe".into(),
+            Self::Nomme => "Nõmme".into(),
+            Self::Tartu => tr!("far-from-stops", place: "Tartu"),
+            Self::Custom => tr!("custom-place"),
         }
     }
 }
@@ -203,12 +203,8 @@ impl NearbyDistance {
         }
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Near => "150 m",
-            Self::Medium => "300 m",
-            Self::Far => "500 m",
-        }
+    pub fn name(self) -> String {
+        tr!("meters", count: self.meters())
     }
 }
 
@@ -224,10 +220,10 @@ pub enum LiveTimes {
 impl LiveTimes {
     pub const ALL: [Self; 2] = [Self::Countdown, Self::ClockTime];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Countdown => "Minutes left",
-            Self::ClockTime => "Clock time",
+            Self::Countdown => tr!("minutes-left"),
+            Self::ClockTime => tr!("clock-time"),
         }
     }
 }

@@ -2,6 +2,8 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 use std::sync::LazyLock;
 
+use crate::utils::language::tr;
+
 fn csv_pattern(delimiter: char) -> String {
     format!("(?:\"([^\"]*)\"|([^\"{}]*))(?:{}|$)", delimiter, delimiter)
 }
@@ -29,14 +31,39 @@ fn split_with(regex: &Regex, line: &str) -> Vec<String> {
 
 /// A past moment the short way, such as "Today, 08:05" or "16 Dec, 23:59".
 pub fn short_date_time(moment: NaiveDateTime, today: NaiveDate) -> String {
-    let format = if moment.date() == today {
-        "Today, %H:%M"
-    } else if moment.year() == today.year() {
-        "%-d %b, %H:%M"
-    } else {
-        "%-d %b %Y"
-    };
-    moment.format(format).to_string()
+    let time = moment.format("%H:%M").to_string();
+    let month = || tr!("month", number: moment.month());
+    match Precision::of(moment.date(), today) {
+        Precision::Time => tr!("today-at", time: time),
+        Precision::Day => tr!("day-at", day: moment.day(), month: month(), time: time),
+        Precision::Year => {
+            let year = moment.year().to_string();
+            tr!("day-of-year", day: moment.day(), month: month(), year: year)
+        }
+    }
+}
+
+/// How much of a moment is worth showing.
+#[derive(Debug, PartialEq)]
+enum Precision {
+    /// Today, so only the time.
+    Time,
+    /// This year: the day and the time.
+    Day,
+    /// The day and the year.
+    Year,
+}
+
+impl Precision {
+    fn of(date: NaiveDate, today: NaiveDate) -> Self {
+        if date == today {
+            Self::Time
+        } else if date.year() == today.year() {
+            Self::Day
+        } else {
+            Self::Year
+        }
+    }
 }
 
 #[cfg(test)]
@@ -70,14 +97,9 @@ mod tests {
     #[test]
     fn dates_are_as_short_as_they_can_be() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
-        let at = |y, m, d| {
-            NaiveDate::from_ymd_opt(y, m, d)
-                .unwrap()
-                .and_hms_opt(8, 5, 0)
-                .unwrap()
-        };
-        assert_eq!(short_date_time(at(2026, 12, 17), today), "Today, 08:05");
-        assert_eq!(short_date_time(at(2026, 12, 6), today), "6 Dec, 08:05");
-        assert_eq!(short_date_time(at(2025, 12, 17), today), "17 Dec 2025");
+        let precision = |y, m, d| Precision::of(NaiveDate::from_ymd_opt(y, m, d).unwrap(), today);
+        assert_eq!(precision(2026, 12, 17), Precision::Time);
+        assert_eq!(precision(2026, 12, 6), Precision::Day);
+        assert_eq!(precision(2025, 12, 17), Precision::Year);
     }
 }

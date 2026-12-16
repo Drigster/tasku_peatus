@@ -146,9 +146,8 @@ pub struct Data {
 
     pub state: Option<AppState>,
 
-    /// Why the timetables could not be loaded, while they are being retried.
-    /// `None` once they load.
-    pub timetable_error: Option<String>,
+    /// Set while loading the timetables fails and is being retried.
+    pub timetables_failed: bool,
 
     /// Set while the user is asked to download the timetables again, because
     /// the saved ones can't be fully updated to this version of the app.

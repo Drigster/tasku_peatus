@@ -140,6 +140,30 @@ pub fn open_url_android(url: &str) -> Result<(), Box<dyn std::error::Error>> {
     })
 }
 
+/// The code of the phone's language, such as "et".
+pub fn get_language_android() -> Result<String, Box<dyn std::error::Error>> {
+    with_android_env(|env, _| {
+        let locale = env
+            .call_static_method(
+                jni_str!("java/util/Locale"),
+                jni_str!("getDefault"),
+                jni_sig!("()Ljava/util/Locale;"),
+                &[],
+            )?
+            .l()?;
+        let language = env
+            .call_method(
+                &locale,
+                jni_str!("getLanguage"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        let language = env.cast_local::<JString>(language)?;
+        Ok(language.mutf8_chars(env)?.into())
+    })
+}
+
 /// Puts the app in the background.
 pub fn leave_app_android() -> Result<(), Box<dyn std::error::Error>> {
     with_android_env(|env, context| {

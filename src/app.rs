@@ -5,7 +5,7 @@ use freya::{
 };
 
 use crate::{
-    hooks::{use_departures, use_location, use_notices, use_stops, use_ticker},
+    hooks::{use_departures, use_language, use_location, use_notices, use_stops, use_ticker},
     launch_config::{Data, DataChannel},
     utils::settings::StartPage,
 };
@@ -31,6 +31,7 @@ pub fn app() -> impl IntoElement {
     use_init_theme(custom_theme);
 
     let radio = use_radio::<Data, DataChannel>(DataChannel::NoUpdate);
+    use_language(&radio);
     use_stops(&radio);
     use_location(&radio);
     use_departures(&radio);

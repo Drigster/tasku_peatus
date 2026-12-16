@@ -3,7 +3,10 @@ use freya::{prelude::*, radio::use_radio};
 use crate::{
     components::{card_shadow, prompt_button},
     launch_config::DataChannel,
-    utils::update::{self, Release},
+    utils::{
+        language::tr,
+        update::{self, Release},
+    },
 };
 
 /// Offers the newer release found on GitHub at startup. Dismissing it hides
@@ -53,12 +56,12 @@ impl Component for UpdatePrompt {
                         label()
                             .font_size(16.0)
                             .font_weight(FontWeight::MEDIUM)
-                            .text("Update available"),
+                            .text(tr!("update-available")),
                     )
-                    .child(paragraph().font_size(14.0).span(format!(
-                        "Version {} is out, and you have {}. Download it from the release page.",
-                        release.version,
-                        env!("CARGO_PKG_VERSION"),
+                    .child(paragraph().font_size(14.0).span(tr!(
+                        "update-details",
+                        new: release.version.to_string(),
+                        current: env!("CARGO_PKG_VERSION"),
                     )))
                     .child(
                         rect()
@@ -66,12 +69,12 @@ impl Component for UpdatePrompt {
                             .horizontal()
                             .main_align(Alignment::End)
                             .spacing(8.0)
-                            .child(prompt_button("Later", None, move || {
+                            .child(prompt_button(tr!("later"), None, move || {
                                 let mut dismissed = dismissed;
                                 dismissed.set(true);
                             }))
                             .child(prompt_button(
-                                "View release",
+                                tr!("view-release"),
                                 Some(Color::BLACK.with_a(30)),
                                 move || update::open_release_page(&url),
                             )),

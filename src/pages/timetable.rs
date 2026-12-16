@@ -3,6 +3,7 @@ use freya::{prelude::*, radio::use_radio};
 use crate::{
     components::{Loader, StopComponent},
     launch_config::{AppState, DataChannel},
+    utils::language::tr,
 };
 
 #[derive(PartialEq)]
@@ -14,7 +15,7 @@ impl Component for Timetable {
         // subscribes to the channel it is given, so take an explicit slice.
         // Without it the loading message never repaints on its own.
         let state = radio.slice(DataChannel::StateUpdate, |s| &s.state);
-        let timetable_error = radio.slice(DataChannel::StateUpdate, |s| &s.timetable_error);
+        let timetables_failed = radio.slice(DataChannel::StateUpdate, |s| &s.timetables_failed);
 
         let is_empty = radio.read().transit_data.stops_radius.is_empty();
 
@@ -25,13 +26,13 @@ impl Component for Timetable {
                 let state = state.read().clone();
                 // Without timetables there is nothing to show, whatever the
                 // location state, so that message goes first.
-                let message = timetable_error
+                let message = timetables_failed
                     .read()
-                    .clone()
+                    .then(|| tr!("timetables-failed"))
                     .or(state.map(|state| match state {
-                        AppState::LocationDisabled => "Location is disabled".to_string(),
-                        AppState::WitingForLocation => "Waiting for location".to_string(),
-                        AppState::LocationError(e) => format!("Error: {e}"),
+                        AppState::LocationDisabled => tr!("location-disabled"),
+                        AppState::WitingForLocation => tr!("waiting-for-location"),
+                        AppState::LocationError(e) => tr!("location-error", error: e),
                     }));
                 rect()
                     .expanded()

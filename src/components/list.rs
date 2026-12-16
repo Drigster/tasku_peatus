@@ -132,6 +132,7 @@ fn row(
                 .width(Size::flex(1.0))
                 .font_size(16.0)
                 .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis)
                 .text(name),
         )
 }

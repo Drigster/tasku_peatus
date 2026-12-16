@@ -14,7 +14,7 @@ use crate::{
     hooks::{close_on_back, use_back_handler},
     launch_config::DataChannel,
     pages::{DISRUPTION_COLOR, SHOWN_BYTES},
-    utils::{log_file, notices::Notice},
+    utils::{language::tr, log_file, notices::Notice},
 };
 
 /// The space the system bars take at the top, right, bottom and left of the
@@ -72,14 +72,14 @@ impl Component for AppLayout {
         // Opened from the More tab or its pages and left with the back arrow.
         let on_subpage = on_logs || matches!(route, Route::Settings | Route::CustomLocation);
         let title = match route {
-            Route::Timetable => "Timetable",
-            Route::Favourites => "Favourites",
-            Route::Search => "Search",
-            Route::Notices => "Announcements",
-            Route::More => "More",
-            Route::Settings => "Settings",
-            Route::CustomLocation => "Custom location",
-            Route::Logs => "Logs",
+            Route::Timetable => tr!("timetable"),
+            Route::Favourites => tr!("favourites"),
+            Route::Search => tr!("search"),
+            Route::Notices => tr!("announcements"),
+            Route::More => tr!("more"),
+            Route::Settings => tr!("settings"),
+            Route::CustomLocation => tr!("custom-location"),
+            Route::Logs => tr!("logs"),
         };
 
         use_back_handler(on_logs && *copy_warning.read(), move || {
@@ -94,7 +94,7 @@ impl Component for AppLayout {
                 if close_on_back() {
                     log::info!("Back: closed what was open");
                 } else if on_subpage {
-                    close_page(title);
+                    close_page();
                 } else if route != start {
                     log::info!("Back: to the start page");
                     RouterContext::get().replace(start);
@@ -140,7 +140,7 @@ impl Component for AppLayout {
                     .child(bar_button(
                         on_subpage.then(|| SvgViewer::new(lucide::arrow_left())),
                         title_color,
-                        move || close_page(title),
+                        close_page,
                     ))
                     .child(
                         rect().width(Size::flex(1.0)).center().child(
@@ -194,7 +194,7 @@ impl Component for AppLayout {
                     )
                     .child(tab(
                         lucide::map_pin(),
-                        "Nearby",
+                        tr!("nearby"),
                         Route::Timetable,
                         &route,
                         title_color,
@@ -203,7 +203,7 @@ impl Component for AppLayout {
                     ))
                     .child(tab(
                         lucide::star(),
-                        "Favourites",
+                        tr!("favourites"),
                         Route::Favourites,
                         &route,
                         title_color,
@@ -212,7 +212,7 @@ impl Component for AppLayout {
                     ))
                     .child(tab(
                         lucide::search(),
-                        "Search",
+                        tr!("search"),
                         Route::Search,
                         &route,
                         title_color,
@@ -227,7 +227,7 @@ impl Component for AppLayout {
                         } else {
                             lucide::bell()
                         },
-                        "Notices",
+                        tr!("notices"),
                         Route::Notices,
                         &route,
                         title_color,
@@ -236,7 +236,7 @@ impl Component for AppLayout {
                     ))
                     .child(tab(
                         lucide::ellipsis(),
-                        "More",
+                        tr!("more"),
                         Route::More,
                         &route,
                         title_color,
@@ -249,9 +249,10 @@ impl Component for AppLayout {
 }
 
 /// Goes back from a page opened from the More tab.
-fn close_page(title: &str) {
-    log::info!("Closed the {} page", title.to_lowercase());
-    RouterContext::get().go_back();
+fn close_page() {
+    let router = RouterContext::get();
+    log::info!("Closed {}", router.current::<Route>());
+    router.go_back();
 }
 
 /// Puts the app in the background, as the home button does, so it is still
@@ -306,17 +307,15 @@ fn copy_warning_popup(on_logs: bool, mut open: State<bool>) -> Popup {
                     label()
                         .font_size(16.0)
                         .font_weight(FontWeight::MEDIUM)
-                        .text("Log copied"),
+                        .text(tr!("log-copied")),
                 )
-                .child(paragraph().font_size(14.0).span(
-                    "It includes your location and nearby stops, so be careful where you share it.",
-                ))
+                .child(paragraph().font_size(14.0).span(tr!("log-copied-details")))
                 .child(
                     rect()
                         .width(Size::Fill)
                         .horizontal()
                         .main_align(Alignment::End)
-                        .child(prompt_button("OK", None, move || {
+                        .child(prompt_button(tr!("ok"), None, move || {
                             let mut open = open;
                             open.set(false);
                         })),
@@ -336,7 +335,7 @@ const INACTIVE_TAB_ALPHA: u8 = 150;
 /// don't stack up history.
 fn tab(
     icon: Bytes,
-    name: &'static str,
+    name: String,
     target: Route,
     current: &Route,
     color: Color,
@@ -358,7 +357,7 @@ fn tab(
         .spacing(2.0)
         .on_press(move |_| {
             if !active {
-                log::info!("Switched to the {name} tab");
+                log::info!("Switched to {target}");
                 RouterContext::get().replace(target.clone());
             }
         })
@@ -379,7 +378,9 @@ fn tab(
         )
         .child(
             label()
-                .font_size(12.0)
+                // Fits the longest name, in Russian, on a 320 px wide screen.
+                .font_size(11.5)
+                .max_lines(1)
                 .font_weight(if active {
                     FontWeight::BOLD
                 } else {
