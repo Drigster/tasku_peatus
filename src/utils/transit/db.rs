@@ -35,7 +35,7 @@ use crate::utils::{
 /// for it. An older database is migrated when no step from its version is a
 /// [`Step::Rebuild`]; otherwise, or when it is newer, it is emptied and
 /// rebuilt, and the next start downloads both feeds again.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// Changes a database from one schema version to the next, in the
 /// transaction that checks the version.
@@ -67,6 +67,7 @@ const MIGRATIONS: [Step; SCHEMA_VERSION as usize - 1] = [
     Step::Keep(add_stop_sisters),
     Step::Keep(add_notice_feeds),
     Step::Keep(move_notices_to_table),
+    Step::Keep(add_server_modified),
 ];
 
 /// Version 2: stop sisters, worked out from the data already there.
@@ -115,6 +116,13 @@ fn move_notices_to_table(tx: &Transaction) -> rusqlite::Result<()> {
         }
     }
     tx.execute_batch("DROP TABLE notice_feeds")
+}
+
+/// Version 5: the server's date of each saved feed. Unknown for the feeds
+/// already there, so the next refresh online downloads them once more; until
+/// then they are used as they are.
+fn add_server_modified(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE meta ADD COLUMN server_modified INTEGER")
 }
 
 /// The notices, one row each. Not in [`TABLES`], so rebuilding the
@@ -197,7 +205,9 @@ const MISS_GAP: chrono::TimeDelta = chrono::TimeDelta::hours(12);
 const SCHEMA: &str = "
 CREATE TABLE meta (
     feed TEXT PRIMARY KEY,
-    cached_at INTEGER NOT NULL
+    cached_at INTEGER NOT NULL,
+    -- The `Last-Modified` time the server gave the imported copy.
+    server_modified INTEGER
 );
 CREATE TABLE stops (
     id TEXT PRIMARY KEY,
@@ -481,6 +491,35 @@ pub fn cached_at(conn: &Connection, feed: Feed) -> rusqlite::Result<Option<DateT
         )
         .optional()?;
     Ok(timestamp.and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)))
+}
+
+/// The server's `Last-Modified` time of the copy of `feed` in the database,
+/// or `None` if it isn't known.
+pub fn server_modified(conn: &Connection, feed: Feed) -> rusqlite::Result<Option<DateTime<Utc>>> {
+    let timestamp: Option<i64> = conn
+        .query_row(
+            "SELECT server_modified FROM meta WHERE feed = ?1",
+            [feed.name()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(timestamp.and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)))
+}
+
+/// Records the server's `Last-Modified` time of the copy of `feed` just
+/// imported. [`replace_feed`] clears it, so data never keeps the date of the
+/// copy before it.
+pub fn set_server_modified(
+    conn: &Connection,
+    feed: Feed,
+    modified: Option<DateTime<Utc>>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE meta SET server_modified = ?2 WHERE feed = ?1",
+        params![feed.name(), modified.map(|modified| modified.timestamp())],
+    )?;
+    Ok(())
 }
 
 /// Replaces `feed`'s data with what `fill` inserts, in one transaction: if
@@ -1406,8 +1445,11 @@ mod tests {
                 include_str!("../../../testdata/routes.txt").to_string(),
             )
             .unwrap();
-            conn.execute_batch("DROP TABLE stop_sisters; DROP TABLE notices")
-                .unwrap();
+            conn.execute_batch(
+                "DROP TABLE stop_sisters; DROP TABLE notices;
+                 ALTER TABLE meta DROP COLUMN server_modified",
+            )
+            .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
             cached_at(&conn, Feed::Routes).unwrap()
         };
@@ -1418,8 +1460,9 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        // Nothing to download again: the feeds and their dates are kept.
+        // The feeds are kept, but not known to be the server's newest.
         assert_eq!(cached_at(&conn, Feed::Routes).unwrap(), imported_at);
+        assert_eq!(server_modified(&conn, Feed::Routes).unwrap(), None);
         assert!(
             !stop_timetable(&conn, "10001-1", WEDNESDAY, 3)
                 .unwrap()
@@ -1442,8 +1485,10 @@ mod tests {
         let imported_at = {
             let mut conn = open(&file).unwrap();
             replace_feed(&mut conn, Feed::Stops, |_| Ok(())).unwrap();
-            conn.execute_batch(&format!("DROP TABLE notices; {NOTICE_FEEDS}"))
-                .unwrap();
+            conn.execute_batch(&format!(
+                "DROP TABLE notices; ALTER TABLE meta DROP COLUMN server_modified; {NOTICE_FEEDS}"
+            ))
+            .unwrap();
             conn.execute(
                 "INSERT INTO notice_feeds (feed, body, fetched_at) VALUES
                      ('announcements', ?1, 1000), ('interruptions', '[]', 1000)",
