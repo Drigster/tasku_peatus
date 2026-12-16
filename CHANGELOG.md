@@ -10,10 +10,9 @@ All notable changes to Tasku Peatus. The format follows
 
 - **Outdated timetable warning:** a card like the offline one says when the app couldn't
   check for a newer timetable. Only one of the two shows at a time.
-- **More tab:** settings and the logs. The app's version is at the bottom of the settings
-  page.
-- **Developer mode:** tap the version seven times to switch it on. It adds a setting for a
-  more detailed log.
+- **More tab:** holds the settings. The app's version is at the bottom of the settings page.
+- **Developer mode:** tap the version seven times to switch it on. It shows the logs in the
+  More tab and adds a setting for a more detailed log.
 - **Settings:** the page the app starts on, how far to look for nearby stops (150, 300 or
   500 m), minutes left or clock time for live departures, and whether to check for app
   updates.
@@ -22,7 +21,8 @@ All notable changes to Tasku Peatus. The format follows
 
 ### Changed
 
-- **Logs moved to the More tab,** from the button in the top bar.
+- **Logs moved to the More tab,** from the button in the top bar, and show only in developer
+  mode.
 - **Checks for a newer timetable when you return to the app,** not only when it starts.
 - **Refreshes the live departures when you return to the app,** instead of waiting for the
   next regular refresh.

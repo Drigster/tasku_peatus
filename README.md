@@ -36,8 +36,8 @@ first. Each stop shows its routes, with the next departure times and a countdown
   newer copy when it starts. If there is no internet, it uses the copy it already has.
   When a new version of the app needs the data rebuilt, it asks you first, and you can
   choose to download it now or later.
-- **Logs** (in the **More** tab) show what the app has been doing, which helps when
-  reporting a problem.
+- **Logs** show what the app has been doing, which helps when reporting a problem. They are
+  in the **More** tab in developer mode: tap the version in Settings seven times.
 
 ## How it works
 
@@ -81,7 +81,7 @@ Logging goes through the `log` crate: `env_logger` on desktop and Sailfish (set
 `RUST_LOG`), logcat under the `tasku_peatus` tag on Android. The app's own records
 from info up, and warnings and errors from its dependencies, also go to a log file per
 session in `logs/` in the cache directory; the last 5 sessions are kept. The logs page
-(in the More tab) shows the current session's file.
+(in the More tab, in developer mode) shows the current session's file.
 
 Favourite stops are kept in `favourites.txt` in the app's data directory
 (`~/.local/share/tasku_peatus/` on Linux, the app's files directory on Android), one stop
