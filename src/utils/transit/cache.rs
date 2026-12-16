@@ -3,7 +3,10 @@
 //!
 //! The server is always asked first whether it has a newer copy, so the app
 //! shows the most recent data it can get. The database is used without a
-//! download only when its copy is at least as new as the server's. When the
+//! download only when its copy is at least as new as the server's, going by the
+//! date the server gave that copy. When it was downloaded says nothing: the
+//! server can publish a file days after its date, or a proxy in front of it can
+//! hand out an old copy. When the
 //! server cannot be reached, or the download fails, the database already holds
 //! the newest data available and is used as it is.
 
@@ -35,31 +38,33 @@ pub enum Plan {
     Download,
 }
 
-/// Decides between the cache and a download. `cached_at` is when the cache was
-/// written, or `None` when there is no cache.
-pub fn plan(server: ServerVersion, cached_at: Option<DateTime<Utc>>) -> Plan {
-    match (server, cached_at) {
-        (ServerVersion::Modified(modified), Some(cached_at)) if cached_at >= modified => {
+/// Decides between the cache and a download. `has_cache` is whether there is a
+/// cache, and `cached` the server's `Last-Modified` time of the copy in it, if
+/// known.
+pub fn plan(server: ServerVersion, has_cache: bool, cached: Option<DateTime<Utc>>) -> Plan {
+    match (server, cached) {
+        (ServerVersion::Modified(modified), Some(cached)) if has_cache && cached >= modified => {
             Plan::UseCache
         }
         // Offline: the cache, if any, is the newest data there is. Without one
         // the download still runs, so the error says why nothing loaded.
-        (ServerVersion::Unreachable, Some(_)) => Plan::UseCache,
+        (ServerVersion::Unreachable, _) if has_cache => Plan::UseCache,
         _ => Plan::Download,
     }
+}
+
+/// The `Last-Modified` time of a response, if it has a usable one.
+fn last_modified<B>(response: &ureq::http::Response<B>) -> Option<DateTime<Utc>> {
+    let value = response.headers().get("Last-Modified")?.to_str().ok()?;
+    Some(DateTime::parse_from_rfc2822(value).ok()?.to_utc())
 }
 
 /// Asks the server for `url`'s `Last-Modified` time.
 pub fn server_version(url: &str) -> ServerVersion {
     match ureq::head(url).call() {
-        Ok(response) => response
-            .headers()
-            .get("Last-Modified")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
-            .map_or(ServerVersion::Unknown, |modified| {
-                ServerVersion::Modified(modified.to_utc())
-            }),
+        Ok(response) => {
+            last_modified(&response).map_or(ServerVersion::Unknown, ServerVersion::Modified)
+        }
         Err(e) => {
             log::warn!("Could not check {url} for updates: {e}");
             ServerVersion::Unreachable
@@ -92,13 +97,16 @@ pub fn open_db(path: &Path) -> Result<Connection, LoadError> {
 
 /// Downloads `url`. The body has to start with `header`: a captive portal or
 /// proxy can answer with a web page instead, which the parsers are not built
-/// to survive.
-fn download(url: &str, header: &str) -> Result<String, LoadError> {
-    let body = ureq::get(url).call()?.body_mut().read_to_string()?;
+/// to survive. Also gives the `Last-Modified` time of the copy downloaded,
+/// which can differ from what [`server_version`] just said.
+fn download(url: &str, header: &str) -> Result<(String, Option<DateTime<Utc>>), LoadError> {
+    let mut response = ureq::get(url).call()?;
+    let modified = last_modified(&response);
+    let body = response.body_mut().read_to_string()?;
     if !body.trim_start_matches('\u{feff}').starts_with(header) {
         return Err(format!("unexpected response from {url}").into());
     }
-    Ok(body)
+    Ok((body, modified))
 }
 
 /// Whether a refresh changed the feed's data in the database.
@@ -134,13 +142,14 @@ pub fn refresh(
     let opened = Instant::now();
     let mut conn = open_db(db_path)?;
     let cached_at = db::cached_at(&conn, feed)?;
+    let cached = db::server_modified(&conn, feed)?;
     log::debug!(
         "{name}: opened the database in {} ms",
         opened.elapsed().as_millis()
     );
-    log::debug!("{name}: server {server:?}, cache written {cached_at:?}");
+    log::info!("{name}: server {server:?}, saved copy {cached:?}, downloaded {cached_at:?}");
 
-    if plan(server, cached_at) == Plan::UseCache {
+    if plan(server, cached_at.is_some(), cached) == Plan::UseCache {
         if server == ServerVersion::Unreachable {
             log::info!("{name}: server unreachable, using the database");
         } else {
@@ -151,7 +160,7 @@ pub fn refresh(
 
     let downloading = Instant::now();
     log::info!("{name}: downloading a newer copy");
-    let result = download(url, header).and_then(|body| {
+    let result = download(url, header).and_then(|(body, modified)| {
         log::info!(
             "{name}: downloaded {} KiB in {} ms",
             body.len() / 1024,
@@ -159,6 +168,7 @@ pub fn refresh(
         );
         let started = Instant::now();
         import(&mut conn, body)?;
+        db::set_server_modified(&conn, feed, modified)?;
         log::info!("{name}: imported in {} ms", started.elapsed().as_millis());
         Ok(())
     });
@@ -184,34 +194,38 @@ mod tests {
     #[test]
     fn a_cache_at_least_as_new_as_the_server_is_used() {
         let server = ServerVersion::Modified(at(100));
-        assert_eq!(plan(server, Some(at(100))), Plan::UseCache);
-        assert_eq!(plan(server, Some(at(200))), Plan::UseCache);
+        assert_eq!(plan(server, true, Some(at(100))), Plan::UseCache);
+        assert_eq!(plan(server, true, Some(at(200))), Plan::UseCache);
     }
 
     #[test]
     fn an_older_or_missing_cache_is_downloaded() {
         let server = ServerVersion::Modified(at(100));
-        assert_eq!(plan(server, Some(at(99))), Plan::Download);
-        assert_eq!(plan(server, None), Plan::Download);
+        assert_eq!(plan(server, true, Some(at(99))), Plan::Download);
+        assert_eq!(plan(server, false, None), Plan::Download);
+        assert_eq!(plan(server, true, None), Plan::Download, "of unknown age");
     }
 
     #[test]
     fn without_a_last_modified_time_the_data_is_downloaded() {
-        assert_eq!(plan(ServerVersion::Unknown, Some(at(100))), Plan::Download);
-        assert_eq!(plan(ServerVersion::Unknown, None), Plan::Download);
+        assert_eq!(
+            plan(ServerVersion::Unknown, true, Some(at(100))),
+            Plan::Download
+        );
+        assert_eq!(plan(ServerVersion::Unknown, false, None), Plan::Download);
     }
 
     #[test]
     fn offline_the_cache_is_used() {
         assert_eq!(
-            plan(ServerVersion::Unreachable, Some(at(100))),
+            plan(ServerVersion::Unreachable, true, Some(at(100))),
             Plan::UseCache
         );
+        assert_eq!(plan(ServerVersion::Unreachable, true, None), Plan::UseCache);
         assert_eq!(
-            plan(ServerVersion::Unreachable, Some(DateTime::<Utc>::MIN_UTC)),
-            Plan::UseCache
+            plan(ServerVersion::Unreachable, false, None),
+            Plan::Download
         );
-        assert_eq!(plan(ServerVersion::Unreachable, None), Plan::Download);
     }
 
     /// A port nothing listens on, so connecting fails at once.
@@ -274,6 +288,12 @@ mod tests {
 
     /// Serves `body` as an HTML page to every request, like a captive portal.
     fn portal(body: &'static str) -> String {
+        serve(body, "")
+    }
+
+    /// Serves `body` to every request, with `headers` (each ending in CRLF)
+    /// added to the response.
+    fn serve(body: &'static str, headers: &'static str) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/stops.txt", listener.local_addr().unwrap());
@@ -284,7 +304,7 @@ mod tests {
                 let _ = stream.read(&mut request);
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
                     body.len()
                 );
             }
@@ -326,6 +346,38 @@ mod tests {
         assert_eq!(received, "\u{feff}ID;SiriID;Lat");
         let conn = db::open(&path).unwrap();
         assert!(db::cached_at(&conn, Feed::Stops).unwrap().is_some());
+    }
+
+    /// The database was written just now, long after the server's date, but
+    /// holds an older copy: how a schedule change was missed in December 2026.
+    #[test]
+    fn an_old_copy_downloaded_after_the_servers_date_is_replaced() {
+        let url = serve(
+            "ID;SiriID;Lat",
+            "Last-Modified: Tue, 08 Dec 2020 13:18:46 GMT\r\n",
+        );
+        let path = temp_db("old_copy");
+        cached(&path);
+        let modified = DateTime::parse_from_rfc2822("Tue, 08 Dec 2020 13:18:46 GMT")
+            .unwrap()
+            .to_utc();
+        {
+            let conn = db::open(&path).unwrap();
+            let older = modified - chrono::TimeDelta::days(5);
+            db::set_server_modified(&conn, Feed::Stops, Some(older)).unwrap();
+        }
+
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, import_nothing).unwrap();
+        assert_eq!(refreshed, Refreshed::Imported);
+        let conn = db::open(&path).unwrap();
+        assert_eq!(
+            db::server_modified(&conn, Feed::Stops).unwrap(),
+            Some(modified)
+        );
+
+        // Now it is the server's copy, so the next start downloads nothing.
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        assert_eq!(refreshed, Refreshed::Unchanged);
     }
 
     #[test]
