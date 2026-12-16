@@ -1,8 +1,11 @@
+use std::borrow::Cow;
+
 use freya::{prelude::*, radio::use_radio};
 
 use crate::{
     components::card_shadow,
     launch_config::{DataChannel, RebuildAnswer},
+    utils::language::tr,
 };
 
 /// Asks the user to download the timetables again, while the saved ones
@@ -22,17 +25,9 @@ impl Component for RebuildPrompt {
 
         rect().width(Size::Fill).map(request, |el, request| {
             let (title, text) = if request.can_wait {
-                (
-                    "New timetable data available",
-                    "Download the timetables again to get it, or keep using the saved ones \
-                     for now. It is added with the next timetable update.",
-                )
+                (tr!("new-data"), tr!("new-data-details"))
             } else {
-                (
-                    "Timetables need downloading again",
-                    "The saved timetables can't be updated to this version of the app. \
-                     Download them again to see departures.",
-                )
+                (tr!("download-again"), tr!("download-again-details"))
             };
             let later = request.answer.clone();
             let now = request.answer;
@@ -59,12 +54,12 @@ impl Component for RebuildPrompt {
                             .main_align(Alignment::End)
                             .spacing(8.0)
                             .maybe(request.can_wait, |el| {
-                                el.child(prompt_button("Later", None, move || {
+                                el.child(prompt_button(tr!("later"), None, move || {
                                     let _ = later.unbounded_send(RebuildAnswer::Later);
                                 }))
                             })
                             .child(prompt_button(
-                                "Download",
+                                tr!("download"),
                                 Some(text_primary.with_a(40)),
                                 move || {
                                     let _ = now.unbounded_send(RebuildAnswer::DownloadNow);
@@ -77,7 +72,7 @@ impl Component for RebuildPrompt {
 }
 
 pub(crate) fn prompt_button(
-    text: &'static str,
+    text: impl Into<Cow<'static, str>>,
     background: Option<Color>,
     on_press: impl Fn() + 'static,
 ) -> Element {

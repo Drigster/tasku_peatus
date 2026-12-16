@@ -6,7 +6,7 @@ use crate::{
     components::{card_shadow, input_keys},
     launch_config::DataChannel,
     pages::change_settings,
-    utils::settings::FixedPlace,
+    utils::{language::tr, settings::FixedPlace},
 };
 
 const PLACEHOLDER_COLOR: Color = Color::from_rgb(110, 110, 110);
@@ -61,10 +61,15 @@ impl Component for CustomLocation {
             .padding(8.0)
             .spacing(8.0)
             .child(field(
-                "Latitude", "59.4370", latitude, fill, background, color,
+                tr!("latitude"),
+                "59.4370",
+                latitude,
+                fill,
+                background,
+                color,
             ))
             .child(field(
-                "Longitude",
+                tr!("longitude"),
                 "24.7536",
                 longitude,
                 fill,
@@ -76,7 +81,7 @@ impl Component for CustomLocation {
                     .width(Size::Fill)
                     .font_size(13.0)
                     .color(Color::WHITE)
-                    .text("Pasting both, latitude first, fills in both fields."),
+                    .text(tr!("paste-hint")),
             )
             .child(
                 rect()
@@ -95,14 +100,14 @@ impl Component for CustomLocation {
                         label()
                             .font_size(16.0)
                             .font_weight(FontWeight::MEDIUM)
-                            .text("Use this location"),
+                            .text(tr!("use-location")),
                     ),
             )
     }
 }
 
 fn field(
-    name: &'static str,
+    name: String,
     example: &'static str,
     value: State<String>,
     fill: impl Fn(State<String>, String, bool) + Copy + 'static,

@@ -4,7 +4,10 @@ use crate::{
     components::{card_shadow, prompt_button},
     launch_config::DataChannel,
     layouts::BOTTOM_BAR_HEIGHT,
-    utils::update::{self, Release},
+    utils::{
+        language::tr,
+        update::{self, Release},
+    },
 };
 
 /// Above the cards and their shadows, for the prompts over the page.
@@ -48,43 +51,43 @@ impl Component for UpdatePrompt {
             .map(shown, |el, release| {
                 let url = release.url.clone();
                 el.padding(8.0).child(
-                rect()
-                    .width(Size::Fill)
-                    .padding(12.0)
-                    .spacing(10.0)
-                    .corner_radius(6.0)
-                    .background(Color::WHITE)
-                    .border(Border::new().fill(secondary).width(2.0))
-                    .shadow(card_shadow())
-                    .color(Color::BLACK)
-                    .child(
-                        label()
-                            .font_size(16.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text("Update available"),
-                    )
-                    .child(paragraph().font_size(14.0).span(format!(
-                        "Version {} is out, and you have {}. Download it from the release page.",
-                        release.version,
-                        env!("CARGO_PKG_VERSION"),
-                    )))
-                    .child(
-                        rect()
-                            .width(Size::Fill)
-                            .horizontal()
-                            .main_align(Alignment::End)
-                            .spacing(8.0)
-                            .child(prompt_button("Later", None, move || {
-                                let mut dismissed = dismissed;
-                                dismissed.set(true);
-                            }))
-                            .child(prompt_button(
-                                "View release",
-                                Some(Color::BLACK.with_a(30)),
-                                move || update::open_release_page(&url),
-                            )),
-                    ),
-            )
+                    rect()
+                        .width(Size::Fill)
+                        .padding(12.0)
+                        .spacing(10.0)
+                        .corner_radius(6.0)
+                        .background(Color::WHITE)
+                        .border(Border::new().fill(secondary).width(2.0))
+                        .shadow(card_shadow())
+                        .color(Color::BLACK)
+                        .child(
+                            label()
+                                .font_size(16.0)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text(tr!("update-available")),
+                        )
+                        .child(paragraph().font_size(14.0).span(tr!(
+                            "update-details",
+                            new: release.version.to_string(),
+                            current: env!("CARGO_PKG_VERSION"),
+                        )))
+                        .child(
+                            rect()
+                                .width(Size::Fill)
+                                .horizontal()
+                                .main_align(Alignment::End)
+                                .spacing(8.0)
+                                .child(prompt_button(tr!("later"), None, move || {
+                                    let mut dismissed = dismissed;
+                                    dismissed.set(true);
+                                }))
+                                .child(prompt_button(
+                                    tr!("view-release"),
+                                    Some(Color::BLACK.with_a(30)),
+                                    move || update::open_release_page(&url),
+                                )),
+                        ),
+                )
             })
     }
 }

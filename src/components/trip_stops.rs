@@ -5,6 +5,7 @@ use freya::prelude::*;
 
 use crate::{
     components::{DRAWER_LAYER, format_time, shadow_behind},
+    utils::language::tr,
     utils::transit::{
         cache::LoadError,
         db::{self, TripRef, TripStop},
@@ -59,11 +60,12 @@ pub(crate) struct TripLine {
 
 /// The lines for `stops`, with `here` the user's place in the trip.
 /// `here_time` is what the user's stop shows in place of a time, the same as
-/// the row. A trip that ends at the user's stop says so instead.
+/// the row, and `ends_here` what it shows if the trip ends there.
 pub(crate) fn trip_lines(
     stops: &[TripStop],
     here: TripRef,
     here_time: &str,
+    ends_here: &str,
     delay_minutes: Option<u32>,
 ) -> Vec<TripLine> {
     let last_seq = stops.last().map(|stop| stop.seq);
@@ -76,7 +78,7 @@ pub(crate) fn trip_lines(
                 std::cmp::Ordering::Greater => Place::Later,
             };
             let time = match place {
-                Place::Here if Some(stop.seq) == last_seq => "Ends here".to_string(),
+                Place::Here if Some(stop.seq) == last_seq => ends_here.to_string(),
                 Place::Here => here_time.to_string(),
                 _ => format_time(stop.minute),
             };
@@ -179,7 +181,7 @@ impl Component for TripStops {
                         trip.seq + 1,
                         started.elapsed().as_millis()
                     );
-                    let lines = trip_lines(loaded, trip, "", None);
+                    let lines = trip_lines(loaded, trip, "", "", None);
                     let top = first_visible(&lines) as f32 * LINE_HEIGHT;
                     scroll_controller.scroll_to_y(-(top as i32));
                 }
@@ -196,13 +198,13 @@ impl Component for TripStops {
         let passed_color = line_color.with_a(PASSED_ALPHA);
 
         let lines = match (self.trip, &*stops.read()) {
-            (None, _) => Err("No timetable for this departure"),
-            (Some(_), None) => Err("Loading…"),
-            (Some(_), Some(Err(_))) => Err("Can't load this trip"),
+            (None, _) => Err(tr!("no-trip")),
+            (Some(_), None) => Err(tr!("loading")),
+            (Some(_), Some(Err(_))) => Err(tr!("trip-failed")),
             (Some(trip), Some(Ok(loaded))) => {
-                let lines = trip_lines(loaded, trip, &here_time, delay_minutes);
+                let lines = trip_lines(loaded, trip, &here_time, &tr!("ends-here"), delay_minutes);
                 if lines.is_empty() {
-                    Err("No timetable for this departure")
+                    Err(tr!("no-trip"))
                 } else {
                     Ok(lines)
                 }
@@ -396,6 +398,7 @@ fn trip_line(
                 .font_size(16.0)
                 .font_weight(weight)
                 .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis)
                 .text(line.name.clone()),
         )
         // Before the time, so every time ends at the same right edge whether
@@ -446,6 +449,7 @@ mod tests {
             &db::trip_stops(&conn, trip_id).unwrap(),
             here,
             "in 3 min",
+            "Ends here",
             delay,
         )
     }

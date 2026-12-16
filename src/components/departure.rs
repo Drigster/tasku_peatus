@@ -11,6 +11,7 @@ use crate::{
     launch_config::DataChannel,
     pages::DISRUPTION_COLOR,
     utils::{
+        language::tr,
         settings::LiveTimes,
         transit::{db::TripRef, parsers::routes::RouteType},
     },
@@ -31,19 +32,45 @@ fn clock_time(timestamp: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The countdown column's two lines, a large value and a small unit, for a
-/// departure `seconds` away. Within 30 seconds it reads "now" over the
-/// remaining seconds.
-pub(crate) fn countdown_text(seconds: u32) -> (String, String) {
-    // Integer math; `seconds` is whole seconds.
-    if seconds <= 30 {
-        ("now".to_string(), seconds.to_string())
-    } else if seconds < 60 {
-        (seconds.to_string(), "seconds".to_string())
-    } else if seconds < 60 * 60 {
-        ((seconds / 60).to_string(), "minutes".to_string())
-    } else {
-        ((seconds / 3600).to_string(), "hours".to_string())
+/// How far away a departure is, in the unit the countdown shows it in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Countdown {
+    /// Within 30 seconds, with the seconds left.
+    Now(u32),
+    Seconds(u32),
+    Minutes(u32),
+    Hours(u32),
+}
+
+impl Countdown {
+    pub(crate) fn new(seconds: u32) -> Self {
+        match seconds {
+            0..=30 => Self::Now(seconds),
+            31..60 => Self::Seconds(seconds),
+            60..3600 => Self::Minutes(seconds / 60),
+            _ => Self::Hours(seconds / 3600),
+        }
+    }
+
+    /// The countdown column's two lines, a large value and a small unit. "now"
+    /// is over the remaining seconds.
+    fn column(self) -> (String, String) {
+        match self {
+            Self::Now(count) => (tr!("now"), count.to_string()),
+            Self::Seconds(count) => (count.to_string(), tr!("seconds", count: count)),
+            Self::Minutes(count) => (count.to_string(), tr!("minutes", count: count)),
+            Self::Hours(count) => (count.to_string(), tr!("hours", count: count)),
+        }
+    }
+
+    /// The same on one line, such as "in 5 minutes".
+    fn line(self) -> String {
+        match self {
+            Self::Now(_) => tr!("now"),
+            Self::Seconds(count) => tr!("in-seconds", count: count),
+            Self::Minutes(count) => tr!("in-minutes", count: count),
+            Self::Hours(count) => tr!("in-hours", count: count),
+        }
     }
 }
 
@@ -165,10 +192,7 @@ impl Component for DepartureComponent {
         // The user's stop in the trip view shows what the row shows.
         let here_time = match countdown {
             _ if live_clock_time.is_some() => live_clock_time.clone().unwrap_or_default(),
-            Some(seconds) => match countdown_text(seconds) {
-                (value, _) if value == "now" => value,
-                (value, unit) => format!("in {value} {unit}"),
-            },
+            Some(seconds) => Countdown::new(seconds).line(),
             None => self
                 .departure_times
                 .next_scheduled
@@ -311,12 +335,20 @@ impl Component for DepartureComponent {
                                                     .into_element(),
                                             ],
                                             Some(departure_time) => {
-                                                let (value, unit) = countdown_text(departure_time);
+                                                let (value, unit) =
+                                                    Countdown::new(departure_time).column();
+                                                // "now" is a longer word in some languages.
+                                                let size = if value.chars().count() > 4 {
+                                                    17.0
+                                                } else {
+                                                    25.0
+                                                };
 
                                                 vec![
                                                     label()
                                                         .color(text_primary)
-                                                        .font_size(25.0)
+                                                        .font_size(size)
+                                                        .max_lines(1)
                                                         .font_weight(FontWeight::BOLD)
                                                         .text(value)
                                                         .into_element(),
@@ -383,7 +415,7 @@ pub fn route_badge(route_type: &RouteType, text_color: Color) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{countdown_text, format_time};
+    use super::{Countdown, format_time};
 
     #[test]
     fn times_format_as_clock_time_and_wrap_after_midnight() {
@@ -395,17 +427,17 @@ mod tests {
 
     #[test]
     fn countdown_picks_a_unit() {
-        let text = |seconds| {
-            let (value, unit) = countdown_text(seconds);
-            format!("{value} {unit}")
-        };
-        assert_eq!(text(0), "now 0");
-        assert_eq!(text(30), "now 30");
-        assert_eq!(text(31), "31 seconds");
-        assert_eq!(text(59), "59 seconds");
-        assert_eq!(text(60), "1 minutes");
-        assert_eq!(text(3599), "59 minutes");
-        assert_eq!(text(3600), "1 hours");
-        assert_eq!(text(7300), "2 hours");
+        for (seconds, countdown) in [
+            (0, Countdown::Now(0)),
+            (30, Countdown::Now(30)),
+            (31, Countdown::Seconds(31)),
+            (59, Countdown::Seconds(59)),
+            (60, Countdown::Minutes(1)),
+            (3599, Countdown::Minutes(59)),
+            (3600, Countdown::Hours(1)),
+            (7300, Countdown::Hours(2)),
+        ] {
+            assert_eq!(Countdown::new(seconds), countdown);
+        }
     }
 }

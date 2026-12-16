@@ -1,0 +1,167 @@
+# Everything the app shows, except stop names, notices and the log's lines.
+# `src/utils/language.rs` checks that each language has the same messages.
+
+## Tabs and page titles
+
+nearby = Nearby
+favourites = Favourites
+search = Search
+notices = Notices
+more = More
+timetable = Timetable
+announcements = Announcements
+settings = Settings
+custom-location = Custom location
+logs = Logs
+
+## Departures
+
+no-departures = No departures
+now = now
+# Under the number of seconds, minutes or hours left.
+seconds = { $count ->
+    [one] second
+   *[other] seconds
+}
+minutes = { $count ->
+    [one] minute
+   *[other] minutes
+}
+hours = { $count ->
+    [one] hour
+   *[other] hours
+}
+in-seconds = { $count ->
+    [one] in { $count } second
+   *[other] in { $count } seconds
+}
+in-minutes = { $count ->
+    [one] in { $count } minute
+   *[other] in { $count } minutes
+}
+in-hours = { $count ->
+    [one] in { $count } hour
+   *[other] in { $count } hours
+}
+# The trip's last stop is the user's.
+ends-here = Ends here
+no-trip = No timetable for this departure
+trip-failed = Can't load this trip
+loading = Loading…
+
+## Nearby and favourites
+
+location-disabled = Location is disabled
+waiting-for-location = Waiting for location
+location-error = Error: { $error }
+timetables-failed = Can't load timetables. Check your internet connection.
+no-favourites = No favourites yet. Tap ☆ on a stop to add it.
+favourites-missing = Your favourite stops aren't in the current timetable.
+
+## Search
+
+search-hint = Search by stop name or number
+search-placeholder = Stop name or number
+no-stops-found = No stops found
+
+## Notices
+
+notices-failed = Could not load the announcements.
+try-again = Try again
+no-notices = No announcements right now.
+no-current-notices = No current announcements.
+earlier-notices = Earlier
+disruption = Disruption
+announcement = Announcement
+new-notice = New
+period-from = From { $date }
+period-until = Until { $date }
+
+## Prompts
+
+offline = You're offline
+offline-details = Showing the saved timetables and announcements. Live departures come back once you're online.
+offline-short = Offline · showing saved data
+outdated = Timetable might be outdated
+outdated-details = Couldn't check for a newer timetable, so the saved one is shown. Underlined times might be wrong.
+hide = Hide
+later = Later
+download = Download
+new-data = New timetable data available
+new-data-details = Download the timetables again to get it, or keep using the saved ones for now. It is added with the next timetable update.
+download-again = Timetables need downloading again
+download-again-details = The saved timetables can't be updated to this version of the app. Download them again to see departures.
+update-available = Update available
+update-details = Version { $new } is out, and you have { $current }. Download it from the release page.
+view-release = View release
+log-copied = Log copied
+log-copied-details = It includes your location and nearby stops, so be careful where you share it.
+ok = OK
+
+## Settings
+
+general = General
+departures = Departures
+updates = Updates
+language = Language
+# Follows the phone's language.
+system-language = System
+start-page = Start page
+nearby-distance = Nearby distance
+meters = { $count } m
+transport = Transport
+all-transport = All
+buses = Buses
+trams = Trams
+trolleybuses = Trolleybuses
+live-times = Live times
+minutes-left = Minutes left
+clock-time = Clock time
+check-updates = Check for app updates
+timetables = Timetables
+downloading = Downloading…
+download-failed = Couldn't download
+
+## Developer settings
+
+developer = Developer
+developer-mode = Developer mode
+taps-left = { $count ->
+    [one] { $count } more tap for developer mode
+   *[other] { $count } more taps for developer mode
+}
+detailed-log = Detailed log
+stop-ids = Stop IDs
+fixed-location = Fixed location
+fixed-location-off = Off
+far-from-stops = { $place } (no stops)
+custom-place = Custom
+latitude = Latitude
+longitude = Longitude
+paste-hint = Pasting both, latitude first, fills in both fields.
+use-location = Use this location
+saved-logs = Saved logs
+this-session = This session
+kilobytes = { $count } KB
+log-failed = Can't read the log: { $error }
+log-empty = The log is empty
+
+## Dates
+
+today-at = Today, { $time }
+day-at = { $day } { $month }, { $time }
+day-of-year = { $day } { $month } { $year }
+month = { $number ->
+    [1] Jan
+    [2] Feb
+    [3] Mar
+    [4] Apr
+    [5] May
+    [6] Jun
+    [7] Jul
+    [8] Aug
+    [9] Sep
+    [10] Oct
+    [11] Nov
+   *[12] Dec
+}

@@ -42,14 +42,33 @@ pub enum NoticeKind {
     Announcement,
 }
 
+/// When a notice applies, in dates as the feed writes them: "07.12.2026".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Period {
+    pub start: Option<String>,
+    pub end: Option<String>,
+}
+
+impl Period {
+    /// Part of [`Notice::key`], which is stored: changing this text would make
+    /// every notice unread again.
+    fn key(&self) -> String {
+        match (&self.start, &self.end) {
+            (Some(start), Some(end)) => format!("{start} – {end}"),
+            (Some(start), None) => format!("From {start}"),
+            (None, Some(end)) => format!("Until {end}"),
+            (None, None) => String::new(),
+        }
+    }
+}
+
 /// One notice, ready to show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
     pub kind: NoticeKind,
     pub title: String,
     pub routes: Vec<RouteType>,
-    /// When it applies, as the feed writes it: "from 07.12.2026", or a range.
-    pub period: String,
+    pub period: Period,
     /// The `info` body, paragraph by paragraph.
     pub body: Vec<Vec<Inline>>,
     /// Whether the site lists it now: the last download had it, and it's
@@ -67,7 +86,7 @@ impl Notice {
     /// Names the notice for remembering it was seen: the same notice in the
     /// next download has the same key.
     pub fn key(&self) -> String {
-        format!("{:?}|{}|{}", self.kind, self.title, self.period)
+        format!("{:?}|{}|{}", self.kind, self.title, self.period.key())
     }
 }
 
@@ -296,11 +315,9 @@ fn to_notice(raw: RawNotice, kind: NoticeKind) -> Notice {
             raw.valid_end_time,
         ),
     };
-    let period = match (non_empty(start), non_empty(end)) {
-        (Some(start), Some(end)) => format!("{start} – {end}"),
-        (Some(start), None) => format!("From {start}"),
-        (None, Some(end)) => format!("Until {end}"),
-        (None, None) => String::new(),
+    let period = Period {
+        start: non_empty(start),
+        end: non_empty(end),
     };
     let info = raw.info.unwrap_or_default();
     Notice {
@@ -634,7 +651,7 @@ mod tests {
                 RouteType::Bus("41".into()),
             ]
         );
-        assert_eq!(first.period, "From 07.12.2026");
+        assert_eq!(first.period.key(), "From 07.12.2026");
         assert!(plain(&first.body).contains("linnast väljuval suunal"));
 
         let second = &notices[1];
@@ -696,6 +713,21 @@ mod tests {
     }
 
     #[test]
+    fn the_stored_key_stays_the_same() {
+        let key = |start: Option<&str>, end: Option<&str>| {
+            Period {
+                start: start.map(Into::into),
+                end: end.map(Into::into),
+            }
+            .key()
+        };
+        assert_eq!(key(Some("1.1"), Some("2.1")), "1.1 – 2.1");
+        assert_eq!(key(Some("1.1"), None), "From 1.1");
+        assert_eq!(key(None, Some("2.1")), "Until 2.1");
+        assert_eq!(key(None, None), "");
+    }
+
+    #[test]
     fn reads_interruptions() {
         let body = r#"[{"transport":"Tramm","routes":"5 -> Kopli, 6, 5","stop_codes":"","announcement":"Trammiliiklus on h&auml;iritud","info":"<p>Avarii t&otilde;ttu<\/p>","start_time":"07.12.2026 14:10","end_time":"07.12.2026 16:00","publication_start_time":"07.12.2026 14:10","publication_end_time":""}]"#;
         let notices = parse(body, NoticeKind::Disruption, at("07.12.2026 15:00")).unwrap();
@@ -705,7 +737,10 @@ mod tests {
                 kind: NoticeKind::Disruption,
                 title: "Trammiliiklus on häiritud".into(),
                 routes: vec![RouteType::Tram("T5".into()), RouteType::Tram("T6".into())],
-                period: "07.12.2026 14:10 – 07.12.2026 16:00".into(),
+                period: Period {
+                    start: Some("07.12.2026 14:10".into()),
+                    end: Some("07.12.2026 16:00".into()),
+                },
                 body: vec![vec![text("Avarii tõttu")]],
                 current: true,
                 read: false,

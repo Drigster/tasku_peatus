@@ -3,6 +3,7 @@ pub mod favourites;
 pub mod geoclue;
 #[cfg(target_os = "android")]
 pub mod jni_utils;
+pub mod language;
 pub mod log_file;
 pub mod notices;
 pub mod preferences;

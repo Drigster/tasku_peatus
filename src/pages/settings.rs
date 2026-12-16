@@ -1,4 +1,4 @@
-use std::{borrow::Cow, rc::Rc, time::Duration};
+use std::{borrow::Cow, fmt::Debug, rc::Rc, time::Duration};
 
 use chrono::{DateTime, Local, Utc};
 use freya::{
@@ -14,6 +14,7 @@ use crate::{
     launch_config::{Data, DataChannel, TimetableDownload},
     pages::open_log,
     utils::{
+        language::tr,
         log_file::{self, Session},
         settings::{
             self, FixedPlace, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage,
@@ -46,9 +47,13 @@ pub(crate) fn change_settings(
 /// One setting, ready to draw: its name, and its options in order.
 #[derive(Clone)]
 struct Setting {
+    /// Names it in the log, whatever the language.
+    id: &'static str,
     icon: Bytes,
-    name: &'static str,
+    name: String,
     options: Vec<SettingOption>,
+    /// Whether its options are on and off, so it is drawn as a switch.
+    switch: bool,
     /// Whether more than one option can be selected. Each is a switch then, and
     /// the last one on stays on.
     many: bool,
@@ -56,7 +61,7 @@ struct Setting {
 
 #[derive(Clone)]
 struct SettingOption {
-    name: &'static str,
+    name: String,
     selected: bool,
     /// Switches to this option and saves it.
     select: Rc<dyn Fn()>,
@@ -65,12 +70,12 @@ struct SettingOption {
 impl Setting {
     /// A setting whose options are `values`, read with `get` and changed with
     /// `set`.
-    fn new<T: Copy + PartialEq + 'static>(
+    fn new<T: Copy + PartialEq + Debug + 'static>(
         settings: &SettingsSlice,
-        icon: Bytes,
-        name: &'static str,
+        id: &'static str,
+        (icon, name): (Bytes, String),
         values: &[T],
-        value_name: fn(T) -> &'static str,
+        value_name: fn(T) -> String,
         get: fn(&settings::Settings) -> T,
         set: fn(&mut settings::Settings, T),
     ) -> Self {
@@ -86,32 +91,60 @@ impl Setting {
                         if get(&settings.peek()) == value {
                             return;
                         }
-                        log::info!("{name} set to {}", value_name(value));
+                        log::info!("Setting {id}: {value:?}");
                         change_settings(&settings, |s| set(s, value));
                     }),
                 }
             })
             .collect();
         Self {
+            id,
             icon,
             name,
             options,
+            switch: false,
             many: false,
+        }
+    }
+
+    /// A setting that is on or off.
+    fn switch(
+        settings: &SettingsSlice,
+        id: &'static str,
+        (icon, name): (Bytes, String),
+        get: fn(&settings::Settings) -> bool,
+        set: fn(&mut settings::Settings, bool),
+    ) -> Self {
+        // Neither option's name is shown.
+        let options = &[true, false];
+        Self {
+            switch: true,
+            ..Self::new(
+                settings,
+                id,
+                (icon, name),
+                options,
+                |_| String::new(),
+                get,
+                set,
+            )
         }
     }
 
     /// The kinds of transport the Nearby page lists.
     fn transport(settings: &SettingsSlice) -> Self {
         type Field = fn(&mut ShownTransport) -> &mut bool;
-        let kinds: [(&'static str, Field); 3] = [
-            ("Buses", |shown| &mut shown.buses),
-            ("Trams", |shown| &mut shown.trams),
-            ("Trolleybuses", |shown| &mut shown.trolleybuses),
+        let kinds: [(&'static str, String, Field); 3] = [
+            ("buses", tr!("buses"), |shown| &mut shown.buses),
+            ("trams", tr!("trams"), |shown| &mut shown.trams),
+            ("trolleybuses", tr!("trolleybuses"), |shown| {
+                &mut shown.trolleybuses
+            }),
         ];
         let mut current = settings.read().nearby.transport;
         let options = kinds
             .into_iter()
-            .map(|(name, field)| {
+            .map(|(id, name, field)| {
                 let settings = settings.clone();
                 SettingOption {
                     name,
@@ -123,16 +156,18 @@ impl Setting {
                         if !(shown.buses || shown.trams || shown.trolleybuses) {
                             return;
                         }
-                        log::info!("{name} nearby: {}", on_off(on));
+                        log::info!("Setting {id}: {on}");
                         change_settings(&settings, |s| s.nearby.transport = shown);
                     }),
                 }
             })
             .collect();
         Self {
+            id: "transport",
             icon: lucide::bus(),
-            name: "Transport",
+            name: tr!("transport"),
             options,
+            switch: false,
             many: true,
         }
     }
@@ -143,10 +178,10 @@ impl Setting {
         places.extend(FixedPlace::KNOWN.map(Some));
         let mut setting = Self::new(
             settings,
-            lucide::map_pinned(),
-            "Fixed location",
+            "fixed-location",
+            (lucide::map_pinned(), tr!("fixed-location")),
             &places,
-            |place| place.map_or("Off", FixedPlace::name),
+            |place| place.map_or_else(|| tr!("fixed-location-off"), FixedPlace::name),
             |s| s.fixed_place,
             |s, place| s.fixed_place = place,
         );
@@ -164,46 +199,66 @@ impl Setting {
     /// The selected option, or options.
     fn current(&self) -> Cow<'static, str> {
         if self.many && self.options.iter().all(|option| option.selected) {
-            return "All".into();
+            return tr!("all-transport").into();
         }
         let selected: Vec<&str> = self
             .options
             .iter()
             .filter(|option| option.selected)
-            .map(|option| option.name)
+            .map(|option| option.name.as_str())
             .collect();
         selected.join(", ").into()
     }
 }
 
-/// The group that also has the [`TimetableRow`].
-const UPDATES: &str = "Updates";
+/// Related settings, in a card under a title.
+struct Group {
+    title: String,
+    settings: Vec<Setting>,
+    /// Whether the [`TimetableRow`] follows them.
+    timetables: bool,
+}
 
-/// Every setting, under the title of its group. The developer ones are there
+impl Group {
+    fn new(title: String, settings: Vec<Setting>) -> Self {
+        Self {
+            title,
+            settings,
+            timetables: false,
+        }
+    }
+}
+
+/// Every setting. The developer ones are there
 /// only in developer mode.
-fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
+fn groups(settings: &SettingsSlice) -> Vec<Group> {
     let mut groups = vec![
-        (
-            "General",
+        Group::new(
+            tr!("general"),
             vec![
                 Setting::new(
                     settings,
-                    lucide::languages(),
-                    "Language",
+                    "language",
+                    (lucide::languages(), tr!("language")),
                     &[
                         None,
                         Some(Language::English),
                         Some(Language::Estonian),
                         Some(Language::Russian),
                     ],
-                    |language| language.map_or("System", Language::name),
+                    |language| {
+                        language.map_or_else(
+                            || tr!("system-language"),
+                            |language| language.name().into(),
+                        )
+                    },
                     |s| s.language,
                     |s, language| s.language = language,
                 ),
                 Setting::new(
                     settings,
-                    lucide::house(),
-                    "Start page",
+                    "start-page",
+                    (lucide::house(), tr!("start-page")),
                     &StartPage::ALL,
                     StartPage::name,
                     |s| s.start_page,
@@ -211,13 +266,13 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
                 ),
             ],
         ),
-        (
-            "Departures",
+        Group::new(
+            tr!("departures"),
             vec![
                 Setting::new(
                     settings,
-                    lucide::map_pin(),
-                    "Nearby distance",
+                    "nearby-distance",
+                    (lucide::map_pin(), tr!("nearby-distance")),
                     &NearbyDistance::ALL,
                     NearbyDistance::name,
                     |s| s.nearby.distance,
@@ -226,8 +281,8 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
                 Setting::transport(settings),
                 Setting::new(
                     settings,
-                    lucide::clock(),
-                    "Live times",
+                    "live-times",
+                    (lucide::clock(), tr!("live-times")),
                     &LiveTimes::ALL,
                     LiveTimes::name,
                     |s| s.live_times,
@@ -235,47 +290,42 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
                 ),
             ],
         ),
-        (
-            UPDATES,
-            vec![Setting::new(
-                settings,
-                lucide::download(),
-                "Check for app updates",
-                &[true, false],
-                on_off,
-                |s| s.check_updates,
-                |s, check| s.check_updates = check,
-            )],
-        ),
+        Group {
+            timetables: true,
+            ..Group::new(
+                tr!("updates"),
+                vec![Setting::switch(
+                    settings,
+                    "check-updates",
+                    (lucide::download(), tr!("check-updates")),
+                    |s| s.check_updates,
+                    |s, on| s.check_updates = on,
+                )],
+            )
+        },
     ];
     if settings.read().developer_mode {
-        groups.push((
-            "Developer",
+        groups.push(Group::new(
+            tr!("developer"),
             vec![
-                Setting::new(
+                Setting::switch(
                     settings,
-                    lucide::code(),
-                    "Developer mode",
-                    &[true, false],
-                    on_off,
+                    "developer-mode",
+                    (lucide::code(), tr!("developer-mode")),
                     |s| s.developer_mode,
                     |s, on| s.developer_mode = on,
                 ),
-                Setting::new(
+                Setting::switch(
                     settings,
-                    lucide::scroll_text(),
-                    "Detailed log",
-                    &[true, false],
-                    on_off,
+                    "detailed-log",
+                    (lucide::scroll_text(), tr!("detailed-log")),
                     |s| s.log_details,
                     |s, on| s.log_details = on,
                 ),
-                Setting::new(
+                Setting::switch(
                     settings,
-                    lucide::hash(),
-                    "Stop IDs",
-                    &[true, false],
-                    on_off,
+                    "stop-ids",
+                    (lucide::hash(), tr!("stop-ids")),
                     |s| s.stop_ids,
                     |s, on| s.stop_ids = on,
                 ),
@@ -284,11 +334,6 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
         ));
     }
     groups
-}
-
-/// The option names of a setting drawn as a switch.
-fn on_off(on: bool) -> &'static str {
-    if on { "On" } else { "Off" }
 }
 
 /// What the user can change about the app. Each choice is saved right away.
@@ -314,24 +359,27 @@ impl Component for Settings {
         // There is always a sheet, so the first one opened slides in too.
         let picked = groups
             .iter()
-            .flat_map(|(_, settings)| settings)
-            .find(|setting| picking.read().is_none_or(|name| name == setting.name));
+            .flat_map(|group| &group.settings)
+            .find(|setting| picking.read().is_none_or(|id| id == setting.id));
         let sheet = picked.map(|setting| options_sheet(setting, sheet_open));
 
         let mut list = rect().width(Size::Fill).padding(8.0).spacing(8.0);
-        for (title, settings) in groups {
-            let mut rows: Vec<Element> = settings
+        for group in groups {
+            let mut rows: Vec<Element> = group
+                .settings
                 .into_iter()
                 .map(|setting| setting_row(setting, picking, sheet_open))
                 .collect();
-            if title == UPDATES {
+            if group.timetables {
                 rows.push(TimetableRow.into_element());
             }
-            list = list.child(section_title(title)).child(ListCard(rows));
+            list = list.child(section_title(group.title)).child(ListCard(rows));
         }
 
         if settings.read().developer_mode {
-            list = list.child(section_title("Saved logs")).child(SavedLogs);
+            list = list
+                .child(section_title(tr!("saved-logs")))
+                .child(SavedLogs);
         }
 
         rect()
@@ -358,23 +406,23 @@ fn setting_row(
     picking: State<Option<&'static str>>,
     sheet_open: State<bool>,
 ) -> Element {
-    if let [on, off] = setting.options.as_slice()
-        && on.name == on_off(true)
+    if setting.switch
+        && let [on, off] = setting.options.as_slice()
     {
         let is_on = on.selected;
         let select = if is_on { &off.select } else { &on.select }.clone();
         return list_toggle_row(Some(setting.icon), setting.name, is_on, move || select());
     }
-    let name = setting.name;
+    let id = setting.id;
     let current = setting.current();
     list_row(
         Some(setting.icon),
-        name,
+        setting.name,
         Some(current),
         Some(lucide::chevron_right()),
         move || {
             let (mut picking, mut sheet_open) = (picking, sheet_open);
-            picking.set(Some(name));
+            picking.set(Some(id));
             sheet_open.set(true);
         },
     )
@@ -389,9 +437,11 @@ fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
         .map(|option| {
             let select = option.select.clone();
             if setting.many {
-                return list_toggle_row(None, option.name, option.selected, move || select());
+                return list_toggle_row(None, option.name.clone(), option.selected, move || {
+                    select()
+                });
             }
-            list_option_row(option.name, option.selected, move || {
+            list_option_row(option.name.clone(), option.selected, move || {
                 let mut open = open;
                 select();
                 open.set(false);
@@ -401,7 +451,7 @@ fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
     BottomSheet::new(
         *open.read(),
         setting.icon.clone(),
-        setting.name,
+        setting.name.clone(),
         ListCard(options),
         move |_| open.set(false),
     )
@@ -448,8 +498,8 @@ impl Component for TimetableRow {
         });
 
         let value = match *download.read() {
-            TimetableDownload::Requested | TimetableDownload::Running => "Downloading…".into(),
-            TimetableDownload::Failed => "Couldn't download".into(),
+            TimetableDownload::Requested | TimetableDownload::Running => tr!("downloading").into(),
+            TimetableDownload::Failed => tr!("download-failed").into(),
             TimetableDownload::Idle => match *downloaded_at.read() {
                 Some(at) => short_date_time(
                     at.with_timezone(&Local).naive_local(),
@@ -461,7 +511,7 @@ impl Component for TimetableRow {
         };
         list_row(
             Some(lucide::calendar_clock()),
-            "Timetables",
+            tr!("timetables"),
             Some(value),
             Some(lucide::refresh_cw()),
             move || {
@@ -514,7 +564,7 @@ impl Component for SavedLogs {
             .read()
             .iter()
             .map(|(session, size)| {
-                let name = session.as_ref().map_or("This session".into(), |session| {
+                let name = session.as_ref().map_or(tr!("this-session"), |session| {
                     short_date_time(session.started, today)
                 });
                 let path = session.as_ref().map(|session| session.path.clone());
@@ -522,7 +572,7 @@ impl Component for SavedLogs {
                 list_row(
                     Some(lucide::scroll_text()),
                     name,
-                    Some(format!("{} KB", size.div_ceil(1024)).into()),
+                    Some(tr!("kilobytes", count: size.div_ceil(1024)).into()),
                     Some(lucide::chevron_right()),
                     move || open_log(&shown, path.clone()),
                 )
@@ -560,11 +610,9 @@ impl Component for Version {
         let developer_mode = settings.read().developer_mode;
         let left = DEVELOPER_PRESSES.saturating_sub(*presses.read());
         let text = if developer_mode {
-            format!("{version} · Developer mode")
-        } else if left == 1 {
-            "1 more tap for developer mode".to_string()
+            format!("{version} · {}", tr!("developer-mode"))
         } else if left <= PRESSES_LEFT_SHOWN {
-            format!("{left} more taps for developer mode")
+            tr!("taps-left", count: left)
         } else {
             version.to_string()
         };
@@ -602,7 +650,7 @@ impl Component for Version {
 }
 
 /// The name above a card of related settings.
-fn section_title(name: &'static str) -> Element {
+fn section_title(name: String) -> Element {
     rect()
         .padding((4.0, 6.0, 0.0, 6.0))
         .child(

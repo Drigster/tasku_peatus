@@ -13,6 +13,7 @@ use crate::{
         CARD_LAYER, DepartureComponent, DepartureTimes, ScheduledTime, format_time, shadow_behind,
     },
     launch_config::DataChannel,
+    utils::language::tr,
     utils::transit::{
         db::{MINUTES_PER_DAY, NIGHT_ENDS_MINUTES, TimetableEntry, TripRef},
         parsers::{departures::Departure, routes::RouteType, stops::StopRadius},
@@ -300,7 +301,7 @@ impl Component for StopDepartures {
                                 .layer(Layer::Relative(CARD_LAYER))
                                 .background(primary)
                                 .center()
-                                .child(label().text("No departures")),
+                                .child(label().text(tr!("no-departures"))),
                         )
                         .into_element(),
                 ]

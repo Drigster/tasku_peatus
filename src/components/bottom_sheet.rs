@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use freya::{
     animation::{AnimNum, Ease, OnChange, OnCreation, use_animation_with_dependencies},
     prelude::*,
@@ -25,7 +27,7 @@ const UNKNOWN_HEIGHT: f32 = 2000.0;
 pub struct BottomSheet {
     open: bool,
     icon: Bytes,
-    title: &'static str,
+    title: Cow<'static, str>,
     content: Element,
     on_close: EventHandler<()>,
 }
@@ -34,14 +36,14 @@ impl BottomSheet {
     pub fn new(
         open: bool,
         icon: Bytes,
-        title: &'static str,
+        title: impl Into<Cow<'static, str>>,
         content: impl IntoElement,
         on_close: impl Into<EventHandler<()>>,
     ) -> Self {
         Self {
             open,
             icon,
-            title,
+            title: title.into(),
             content: content.into_element(),
             on_close: on_close.into(),
         }
@@ -131,7 +133,7 @@ impl Component for BottomSheet {
                             .font_size(20.0)
                             .font_weight(FontWeight::BOLD)
                             .max_lines(1)
-                            .text(self.title),
+                            .text(self.title.clone()),
                     ),
             );
 

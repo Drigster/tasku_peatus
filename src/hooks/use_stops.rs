@@ -493,7 +493,8 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
     let mut depot_destinations = radio.slice_mut(DataChannel::StopsUpdate, |s| {
         &mut s.transit_data.depot_destinations
     });
-    let mut timetable_error = radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_error);
+    let mut timetables_failed =
+        radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetables_failed);
     let mut timetable_rebuild =
         radio.slice_mut(DataChannel::StateUpdate, |s| &mut s.timetable_rebuild);
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
@@ -593,14 +594,12 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
                     (stops, routes) => {
                         let error = stops.err().or(routes.err()).unwrap();
                         log::error!("Error loading timetables: {error}");
-                        timetable_error.set_if_modified(Some(
-                            "Can't load timetables. Check your internet connection.".to_string(),
-                        ));
+                        timetables_failed.set_if_modified(true);
                         smol::Timer::after(TIMETABLE_RETRY_INTERVAL).await;
                     }
                 }
             }
-            timetable_error.set_if_modified(None);
+            timetables_failed.set_if_modified(false);
             log::debug!("Startup: both feeds refreshed at {} ms", ms_since_start());
 
             // What was read before the check still holds if no feed changed,

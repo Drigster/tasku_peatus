@@ -1,0 +1,169 @@
+## Tabs and page titles
+
+nearby = Рядом
+favourites = Избранное
+search = Поиск
+# "Объявления" doesn't fit in the tab on narrow phones.
+notices = Новости
+more = Ещё
+timetable = Расписание
+announcements = Объявления
+settings = Настройки
+custom-location = Координаты
+logs = Журнал
+
+## Departures
+
+no-departures = Нет отправлений
+now = сейчас
+seconds = { $count ->
+    [one] секунда
+    [few] секунды
+   *[other] секунд
+}
+minutes = { $count ->
+    [one] минута
+    [few] минуты
+   *[other] минут
+}
+hours = { $count ->
+    [one] час
+    [few] часа
+   *[other] часов
+}
+in-seconds = { $count ->
+    [one] через { $count } секунду
+    [few] через { $count } секунды
+   *[other] через { $count } секунд
+}
+in-minutes = { $count ->
+    [one] через { $count } минуту
+    [few] через { $count } минуты
+   *[other] через { $count } минут
+}
+in-hours = { $count ->
+    [one] через { $count } час
+    [few] через { $count } часа
+   *[other] через { $count } часов
+}
+ends-here = Конечная
+no-trip = Нет расписания для этого рейса
+trip-failed = Не удалось загрузить этот рейс
+loading = Загрузка…
+
+## Nearby and favourites
+
+location-disabled = Геолокация выключена
+waiting-for-location = Определяем местоположение
+location-error = Ошибка: { $error }
+timetables-failed = Не удалось загрузить расписание. Проверьте подключение к интернету.
+no-favourites = В избранном пока пусто. Чтобы добавить остановку, нажмите ☆ рядом с ней.
+favourites-missing = Ваших избранных остановок нет в текущем расписании.
+
+## Search
+
+search-hint = Поиск по названию или номеру остановки
+search-placeholder = Остановка или номер
+no-stops-found = Остановки не найдены
+
+## Notices
+
+notices-failed = Не удалось загрузить объявления.
+try-again = Повторить
+no-notices = Сейчас объявлений нет.
+no-current-notices = Действующих объявлений нет.
+earlier-notices = Ранее
+disruption = Сбой движения
+announcement = Объявление
+new-notice = Новое
+period-from = С { $date }
+period-until = До { $date }
+
+## Prompts
+
+offline = Нет подключения к интернету
+offline-details = Показаны сохранённые расписания и объявления. Отправления в реальном времени появятся, когда связь восстановится.
+offline-short = Нет сети · сохранённые данные
+outdated = Расписание может быть устаревшим
+outdated-details = Не удалось проверить, есть ли новое расписание, поэтому показано сохранённое. Подчёркнутое время может быть неверным.
+hide = Скрыть
+later = Позже
+download = Скачать
+new-data = Доступны новые данные расписания
+new-data-details = Чтобы получить их, скачайте расписания заново или пока пользуйтесь сохранёнными. Данные добавятся со следующим обновлением расписания.
+download-again = Нужно заново скачать расписания
+download-again-details = Сохранённые расписания нельзя обновить для этой версии приложения. Скачайте их заново, чтобы видеть отправления.
+update-available = Доступно обновление
+update-details = Вышла версия { $new }, у вас { $current }. Скачайте её на странице выпуска.
+view-release = Открыть
+log-copied = Журнал скопирован
+log-copied-details = В нём есть ваше местоположение и остановки рядом, поэтому будьте осторожны, когда делитесь им.
+ok = ОК
+
+## Settings
+
+general = Общие
+departures = Отправления
+updates = Обновления
+language = Язык
+system-language = Как в системе
+start-page = При запуске
+nearby-distance = Радиус поиска
+meters = { $count } м
+transport = Транспорт
+all-transport = Весь
+buses = Автобусы
+trams = Трамваи
+trolleybuses = Троллейбусы
+live-times = Отправление
+minutes-left = Минуты
+clock-time = Точное время
+check-updates = Проверять обновления
+timetables = Расписания
+downloading = Загрузка…
+download-failed = Не удалось
+
+## Developer settings
+
+developer = Для разработчика
+developer-mode = Режим разработчика
+taps-left = { $count ->
+    [one] Ещё { $count } нажатие до режима разработчика
+    [few] Ещё { $count } нажатия до режима разработчика
+   *[other] Ещё { $count } нажатий до режима разработчика
+}
+detailed-log = Подробный журнал
+stop-ids = ID остановок
+fixed-location = Своё место
+fixed-location-off = Выкл.
+far-from-stops = { $place } (нет остановок)
+custom-place = Другое
+latitude = Широта
+longitude = Долгота
+paste-hint = Если вставить обе, сначала широту, заполнятся оба поля.
+use-location = Использовать это место
+saved-logs = Сохранённые журналы
+this-session = Этот сеанс
+kilobytes = { $count } КБ
+log-failed = Не удалось прочитать журнал: { $error }
+log-empty = Журнал пуст
+
+## Dates
+
+today-at = Сегодня, { $time }
+day-at = { $day } { $month }, { $time }
+day-of-year = { $day } { $month } { $year }
+month = { $number ->
+    [1] янв.
+    [2] февр.
+    [3] мар.
+    [4] апр.
+    [5] мая
+    [6] июн.
+    [7] июл.
+    [8] авг.
+    [9] сент.
+    [10] окт.
+    [11] нояб.
+   *[12] дек.
+}
