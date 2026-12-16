@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use freya::{
+    clipboard::Clipboard,
     icons::lucide,
     prelude::*,
     radio::use_radio,
@@ -9,8 +12,8 @@ use crate::{
     app::Route,
     components::{OfflinePrompt, RebuildPrompt, UpdatePrompt},
     launch_config::DataChannel,
-    pages::DISRUPTION_COLOR,
-    utils::notices::Notice,
+    pages::{DISRUPTION_COLOR, SHOWN_BYTES},
+    utils::{log_file, notices::Notice},
 };
 
 #[derive(PartialEq)]
@@ -41,6 +44,9 @@ impl Component for AppLayout {
 
         let scale_factor: State<f32> = use_state(|| 2.625);
         let scale = *scale_factor.read();
+
+        // Whether the log was just copied, or failed to.
+        let copied = use_state(|| None::<bool>);
 
         let radio = use_radio(DataChannel::NoticesUpdate);
         let (disruption, unread) = {
@@ -90,9 +96,9 @@ impl Component for AppLayout {
                             .blur(4.0)
                             .color(Color::BLACK.with_a(64)),
                     )
-                    // Back on the left of the logs page, the logs button on
-                    // the right of the timetable; the other side stays empty
-                    // so the title stays centred.
+                    // Back and copy on the logs page, the logs button on the
+                    // right of the others; the side without a button stays
+                    // empty so the title stays centred.
                     .child(bar_button(
                         on_logs.then(|| SvgViewer::new(lucide::arrow_left())),
                         title_color,
@@ -111,9 +117,20 @@ impl Component for AppLayout {
                         ),
                     )
                     .child(bar_button(
-                        (!on_logs).then(|| SvgViewer::new(lucide::scroll_text())),
+                        Some(SvgViewer::new(match *copied.read() {
+                            _ if !on_logs => lucide::scroll_text(),
+                            None => lucide::copy(),
+                            Some(true) => lucide::check(),
+                            Some(false) => lucide::x(),
+                        })),
                         title_color,
-                        || RouterContext::get().push(Route::Logs),
+                        move || {
+                            if on_logs {
+                                copy_log(copied);
+                            } else {
+                                RouterContext::get().push(Route::Logs);
+                            }
+                        },
                     )),
             )
             .child(RebuildPrompt)
@@ -184,6 +201,27 @@ impl Component for AppLayout {
                     .into_element()
             }))
     }
+}
+
+/// How long the copy button shows how it went.
+const COPIED_SHOWN: Duration = Duration::from_secs(2);
+
+/// Copies what the logs page shows to the clipboard, and shows how it went in
+/// `copied` for a moment.
+fn copy_log(mut copied: State<Option<bool>>) {
+    spawn(async move {
+        let result = match blocking::unblock(|| log_file::read_tail(SHOWN_BYTES)).await {
+            Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
+            Err(e) => Err(e.to_string()),
+        };
+        match &result {
+            Ok(()) => log::info!("Copied the log"),
+            Err(e) => log::error!("Could not copy the log: {e}"),
+        }
+        copied.set(Some(result.is_ok()));
+        smol::Timer::after(COPIED_SHOWN).await;
+        copied.set(None);
+    });
 }
 
 pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 56.0;
