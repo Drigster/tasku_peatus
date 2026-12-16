@@ -1,7 +1,7 @@
 mod use_back;
 pub use use_back::{close_on_back, use_back_handler};
 mod use_stops;
-pub use use_stops::use_stops;
+pub use use_stops::{FIND_CLOSEST_MAX_METERS, use_stops, wider_radius};
 mod use_language;
 pub use use_language::use_language;
 mod use_location;

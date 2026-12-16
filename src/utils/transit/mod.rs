@@ -1,11 +1,33 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::utils::transit::{db::TimetableEntry, parsers::stops::StopRadius};
+use crate::utils::{
+    settings::NearbyFilter,
+    transit::{db::TimetableEntry, parsers::stops::StopRadius},
+};
 
 pub mod cache;
 pub mod db;
 pub mod parsers;
 pub mod sisters;
+
+/// The search for the closest stops, which the user can start when none are
+/// nearby. Radii are in metres.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum FindClosest {
+    #[default]
+    Idle,
+    Searching {
+        radius: f64,
+    },
+    /// Stops this far are listed until one is nearby again.
+    Found {
+        radius: f64,
+    },
+    NotFound {
+        from: (f64, f64),
+        filter: NearbyFilter,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TransitData {
@@ -14,6 +36,12 @@ pub struct TransitData {
     pub timetable_ready: bool,
 
     pub stops_radius: Vec<StopRadius>,
+
+    /// Whether the nearby stops were looked up for a location, so an empty
+    /// list means there are none.
+    pub nearby_looked_up: bool,
+
+    pub find_closest: FindClosest,
 
     /// The user's favourite stops that the stops feed has, nearest first.
     pub favourite_stops: Vec<StopRadius>,

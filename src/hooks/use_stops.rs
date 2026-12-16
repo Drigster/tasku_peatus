@@ -23,12 +23,13 @@ use crate::{
     launch_config::{
         Data, DataChannel, RebuildAnswer, RebuildRequest, TimetableDownload, ms_since_start,
     },
+    location::distance_meters,
     utils::{
         preferences::app_cache_dir,
         search::SearchIndex,
         settings::NearbyFilter,
         transit::{
-            StopTimetables,
+            FindClosest, StopTimetables,
             cache::{Freshness, LoadError, Refreshed},
             db::{self, TimetableEntry, Upgrade},
             parsers::{routes::refresh_routes, stops::StopRadius, stops::refresh_stops},
@@ -45,6 +46,14 @@ const TIMETABLE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// answering a dialog doesn't.
 const RECHECK_AFTER_SECONDS: i64 = 60;
 
+/// How much further each step of the search for the closest stops reaches, and
+/// how long it stays on screen.
+const FIND_CLOSEST_STEP_METERS: f64 = 100.0;
+const FIND_CLOSEST_STEP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Where the search for the closest stops gives up.
+pub const FIND_CLOSEST_MAX_METERS: f64 = 5_000.0;
+
 /// Loaded stop timetables kept before the ones out of range are dropped.
 const MAX_CACHED_TIMETABLES: usize = 64;
 
@@ -59,13 +68,31 @@ const OLD_CACHE_FILES: [&str; 4] = [
 
 type Location = (f64, f64);
 
+/// Which stops around the user to list.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct NearbySearch {
+    filter: NearbyFilter,
+    /// How far to look when there are none within the filter's distance.
+    wider: Option<f64>,
+}
+
+impl NearbySearch {
+    fn new(filter: NearbyFilter, find: FindClosest) -> Self {
+        let wider = match find {
+            FindClosest::Found { radius } => Some(radius),
+            _ => None,
+        };
+        Self { filter, wider }
+    }
+}
+
 /// What a lookup is for: the user's location, if known, the service day and
 /// the favourites and the opened search results, and which stops around the user
 /// to list. A lookup is repeated only when one of them changes.
 #[derive(Clone, PartialEq, Debug)]
 struct LookupKey {
     location: Option<Location>,
-    filter: NearbyFilter,
+    search: NearbySearch,
     day: u32,
     favourites: Vec<String>,
     opened: Vec<String>,
@@ -75,7 +102,9 @@ struct LookupKey {
 /// timetables of those that were not loaded yet.
 struct Lookup {
     location: Option<Location>,
-    filter: NearbyFilter,
+    search: NearbySearch,
+    /// Whether the nearby stops are from the wider search.
+    widened: bool,
     favourites: Vec<String>,
     opened: Vec<String>,
     clock: ServiceClock,
@@ -89,7 +118,7 @@ impl Lookup {
     fn key(&self) -> LookupKey {
         LookupKey {
             location: self.location,
-            filter: self.filter,
+            search: self.search,
             day: self.clock.today,
             favourites: self.favourites.clone(),
             opened: self.opened.clone(),
@@ -97,24 +126,30 @@ impl Lookup {
     }
 }
 
-/// Finds the stops around `location`, if known, that `filter` lets through, and the `favourites` and
-/// `opened` search results wherever they are, and loads the timetables of
-/// those not in `loaded`, for the service day in `clock`. Blocking.
+/// Finds the stops around `location`, if known, that `search` asks for, and the
+/// `favourites` and `opened` search results wherever they are, and loads the
+/// timetables of those not in `loaded`, for the service day in `clock`.
+/// Blocking.
 fn look_up(
     conn: &Connection,
     location: Option<Location>,
-    filter: NearbyFilter,
+    search: NearbySearch,
     favourites: &[String],
     opened: &[String],
     clock: ServiceClock,
     loaded: &HashSet<String>,
 ) -> rusqlite::Result<Lookup> {
-    let mut nearby = match location {
-        Some((lat, lon)) => {
-            db::stops_near(conn, lat, lon, filter.distance.meters(), filter.transport)?
-        }
-        None => Vec::new(),
+    let NearbySearch { filter, wider } = search;
+    let stops_within = |radius| match location {
+        Some((lat, lon)) => db::stops_near(conn, lat, lon, radius, filter.transport),
+        None => Ok(Vec::new()),
     };
+    let mut nearby = stops_within(filter.distance.meters())?;
+    let mut widened = false;
+    if let (true, Some(radius)) = (nearby.is_empty(), wider) {
+        nearby = stops_within(radius)?;
+        widened = true;
+    }
     // With only one stop in range, its sister across the road is shown too,
     // out of range or not, so both directions are there. It is the farther
     // of the two, so it goes last.
@@ -142,7 +177,8 @@ fn look_up(
     }
     Ok(Lookup {
         location,
-        filter,
+        search,
+        widened,
         favourites: favourites.to_vec(),
         opened: opened.to_vec(),
         clock,
@@ -151,6 +187,39 @@ fn look_up(
         opened_stops,
         new_timetables,
     })
+}
+
+/// The next radius, after `radius`, to look for the closest stops in.
+pub fn wider_radius(radius: f64) -> f64 {
+    ((radius / FIND_CLOSEST_STEP_METERS).floor() + 1.0) * FIND_CLOSEST_STEP_METERS
+}
+
+/// What `lookup` leaves of the search for the closest stops.
+fn find_closest_after(find: FindClosest, lookup: &Lookup) -> FindClosest {
+    let Some(location) = lookup.location else {
+        return FindClosest::Idle;
+    };
+    let is_empty = lookup.nearby.is_empty();
+    let is_over = match find {
+        FindClosest::Idle | FindClosest::Searching { .. } => !is_empty,
+        FindClosest::Found { radius } if is_empty => {
+            // Not if the lookup is from before the stops were found.
+            let out_of_reach = lookup.search.wider == Some(radius);
+            let next = wider_radius(radius);
+            if out_of_reach && next <= FIND_CLOSEST_MAX_METERS {
+                return FindClosest::Searching { radius: next };
+            }
+            out_of_reach
+        }
+        FindClosest::Found { .. } => !lookup.widened,
+        FindClosest::NotFound { from, filter } => {
+            !is_empty
+                || filter != lookup.search.filter
+                || distance_meters(from.0, from.1, location.0, location.1)
+                    > FIND_CLOSEST_STEP_METERS
+        }
+    };
+    if is_over { FindClosest::Idle } else { find }
 }
 
 fn sorted_ids(stops: &[StopRadius]) -> Vec<String> {
@@ -182,6 +251,8 @@ struct NearbyState {
     favourite_stops: RadioSliceMut<Data, Vec<StopRadius>, DataChannel>,
     opened_stops: RadioSliceMut<Data, Vec<StopRadius>, DataChannel>,
     timetables: RadioSliceMut<Data, StopTimetables, DataChannel>,
+    nearby_looked_up: RadioSliceMut<Data, bool, DataChannel>,
+    find_closest: RadioSliceMut<Data, FindClosest, DataChannel>,
     /// What the last lookup started was for, so the per-second tick doesn't
     /// repeat it.
     last: Rc<RefCell<Option<LookupKey>>>,
@@ -200,7 +271,10 @@ impl NearbyState {
     /// Publishes a lookup: the timetables first, so the stops show with them.
     fn apply(&mut self, lookup: Lookup) {
         *self.last.borrow_mut() = Some(lookup.key());
+        let find = *self.find_closest.peek();
+        let find = find_closest_after(find, &lookup);
         let Lookup {
+            location,
             favourites,
             clock,
             nearby,
@@ -261,6 +335,8 @@ impl NearbyState {
                 }
             );
         }
+        self.nearby_looked_up.set_if_modified(location.is_some());
+        self.find_closest.set_if_modified(find);
         self.stops_radius.set_if_modified(nearby);
     }
 }
@@ -279,6 +355,12 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
         timetables: radio.slice_mut(DataChannel::TimetablesUpdate, |s| {
             &mut s.transit_data.timetables
         }),
+        nearby_looked_up: radio.slice_mut(DataChannel::StopsRadiusUpdate, |s| {
+            &mut s.transit_data.nearby_looked_up
+        }),
+        find_closest: radio.slice_mut(DataChannel::StopsRadiusUpdate, |s| {
+            &mut s.transit_data.find_closest
+        }),
         last: use_hook(|| Rc::new(RefCell::new(None))),
         latest: use_hook(|| Arc::new(AtomicU64::new(0))),
         pending: use_hook(|| Rc::new(RefCell::new(None))),
@@ -286,7 +368,8 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
     };
     use_timetable_database(radio, state.clone());
     use_timetable_recheck(radio, state.clone());
-    use_stops_nearby(radio, state);
+    use_stops_nearby(radio, state.clone());
+    use_find_closest(radio, state);
 }
 
 /// Brings both feeds up to date, or with `force` downloads them whether or not
@@ -430,8 +513,8 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
             }
 
             let current = *location.peek();
-
-            let current_filter = *filter.peek();
+            let current_find = *state.find_closest.peek();
+            let current_search = NearbySearch::new(*filter.peek(), current_find);
             let current_favourites = favourites.peek().clone();
             let current_opened = opened.peek().clone();
             let clock = ServiceClock::now();
@@ -448,7 +531,7 @@ fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                 let lookup = look_up(
                     &conn,
                     current,
-                    current_filter,
+                    current_search,
                     &current_favourites,
                     &current_opened,
                     clock,
@@ -605,13 +688,14 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
             // What was read before the check still holds if no feed changed,
             // for the location and day it was read for.
             let current = *location.peek();
-            let current_filter = *filter.peek();
+            let current_find = *state.find_closest.peek();
+            let current_search = NearbySearch::new(*filter.peek(), current_find);
             let current_favourites = favourites.peek().clone();
             let current_opened = opened.peek().clone();
             let clock = ServiceClock::now();
             let key = LookupKey {
                 location: current,
-                filter: current_filter,
+                search: current_search,
                 day: clock.today,
                 favourites: current_favourites.clone(),
                 opened: current_opened.clone(),
@@ -657,7 +741,7 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
                             Some(look_up(
                                 &conn,
                                 current,
-                                current_filter,
+                                current_search,
                                 &current_favourites,
                                 &current_opened,
                                 clock,
@@ -709,7 +793,8 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
         let _ = now.read();
         let is_ready = *ready.read();
         let current = *location.read();
-        let current_filter = *filter.read();
+        let current_find = *state.find_closest.read();
+        let current_search = NearbySearch::new(*filter.read(), current_find);
         let current_favourites = favourites.read().clone();
         let current_opened = opened.read().clone();
         if current.is_none() && current_favourites.is_empty() && current_opened.is_empty() {
@@ -724,13 +809,15 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
             state.pending.borrow_mut().take();
             state.favourite_stops.set_if_modified(Vec::new());
             state.opened_stops.set_if_modified(Vec::new());
+            state.nearby_looked_up.set_if_modified(false);
+            state.find_closest.set_if_modified(FindClosest::Idle);
             state.stops_radius.set_if_modified(Vec::new());
             return;
         }
         let clock = ServiceClock::now();
         let key = LookupKey {
             location: current,
-            filter: current_filter,
+            search: current_search,
             day: clock.today,
             favourites: current_favourites.clone(),
             opened: current_opened.clone(),
@@ -752,7 +839,7 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                 Ok(look_up(
                     &conn,
                     current,
-                    current_filter,
+                    current_search,
                     &current_favourites,
                     &current_opened,
                     clock,
@@ -789,6 +876,60 @@ fn use_stops_nearby(radio: &Radio<Data, DataChannel>, state: NearbyState) {
                     *state.last.borrow_mut() = None;
                 }
             }
+        });
+    });
+}
+
+/// Runs the search for the closest stops, a step further each time, so the user
+/// sees it reach further. Here rather than on the page, so leaving the page
+/// doesn't stop it.
+fn use_find_closest(radio: &Radio<Data, DataChannel>, state: NearbyState) {
+    let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
+    let filter = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.nearby);
+
+    use_side_effect(move || {
+        let find = *state.find_closest.read();
+        let FindClosest::Searching { radius } = find else {
+            return;
+        };
+        let mut find_closest = state.find_closest.clone();
+        let location = location.clone();
+        let filter = filter.clone();
+        spawn(async move {
+            smol::Timer::after(FIND_CLOSEST_STEP_INTERVAL).await;
+            let filter = *filter.peek();
+            let Some(from) = *location.peek() else {
+                find_closest.set_if_modified(FindClosest::Idle);
+                return;
+            };
+            let found = blocking::unblock(move || -> Result<_, LoadError> {
+                let conn = db::open_reader(&db::path())?;
+                let stops = db::stops_near(&conn, from.0, from.1, radius, filter.transport)?;
+                Ok(!stops.is_empty())
+            })
+            .await;
+            // Over meanwhile, or another task already took this step.
+            if *find_closest.peek() != find {
+                return;
+            }
+            let next = wider_radius(radius);
+            find_closest.set(match found {
+                Ok(true) => {
+                    log::info!("Closest stops: found within {radius} m");
+                    FindClosest::Found { radius }
+                }
+                Ok(false) if next <= FIND_CLOSEST_MAX_METERS => {
+                    FindClosest::Searching { radius: next }
+                }
+                Ok(false) => {
+                    log::info!("Closest stops: none within {radius} m");
+                    FindClosest::NotFound { from, filter }
+                }
+                Err(e) => {
+                    log::error!("Error finding the closest stops: {e}");
+                    FindClosest::Idle
+                }
+            });
         });
     });
 }
@@ -836,7 +977,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             Some(SOUTH_OF_VIRU),
-            NearbyFilter::default(),
+            NearbySearch::default(),
             &[],
             &[],
             clock,
@@ -852,6 +993,90 @@ mod tests {
             .map(|(id, _)| id.as_str())
             .collect();
         assert_eq!(loaded, ["10001-1", "10001-2"]);
+    }
+
+    /// 400 m south of Viru 10001-1: nothing within 150 m.
+    const FAR_SOUTH: (f64, f64) = (CENTER.0 - 400.0 / 111_000.0, CENTER.1);
+
+    fn look_up_nearby(location: Location, wider: Option<f64>) -> Lookup {
+        let search = NearbySearch {
+            wider,
+            ..NearbySearch::default()
+        };
+        look_up(
+            &test_fixtures::db(),
+            Some(location),
+            search,
+            &[],
+            &[],
+            test_fixtures::clock(WEDNESDAY, 3, 8, 0),
+            &HashSet::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_search_for_the_closest_stops_goes_up_in_steps() {
+        assert_eq!(wider_radius(150.0), 200.0);
+        assert_eq!(wider_radius(200.0), 300.0);
+        assert_eq!(wider_radius(500.0), 600.0);
+        assert_eq!(wider_radius(4_900.0), FIND_CLOSEST_MAX_METERS);
+    }
+
+    #[test]
+    fn the_wider_radius_is_used_only_while_nothing_is_in_range() {
+        assert!(look_up_nearby(FAR_SOUTH, None).nearby.is_empty());
+
+        let wider = look_up_nearby(FAR_SOUTH, Some(500.0));
+        assert!(wider.widened);
+        assert!(ids(&wider.nearby).contains(&"10001-1"));
+        assert!(!wider.new_timetables.is_empty());
+
+        let near = look_up_nearby(CENTER, Some(500.0));
+        assert!(!near.widened);
+        assert_eq!(ids(&near.nearby), ids(&look_up_nearby(CENTER, None).nearby));
+    }
+
+    #[test]
+    fn the_search_for_the_closest_stops_ends_when_it_no_longer_applies() {
+        use FindClosest::*;
+        let searching = Searching { radius: 300.0 };
+        let found = Found { radius: 500.0 };
+        let not_found = NotFound {
+            from: FAR_SOUTH,
+            filter: NearbyFilter::default(),
+        };
+        let none = look_up_nearby(FAR_SOUTH, None);
+        let widened = look_up_nearby(FAR_SOUTH, Some(500.0));
+        let near = look_up_nearby(CENTER, Some(500.0));
+
+        for find in [searching, found, not_found] {
+            assert_eq!(find_closest_after(find, &none), find);
+            assert_eq!(find_closest_after(find, &near), Idle);
+        }
+        assert_eq!(find_closest_after(found, &widened), found);
+
+        // Walked out of reach of the stops it found: searches on.
+        let mut left = look_up_nearby(FAR_SOUTH, None);
+        left.search.wider = Some(500.0);
+        assert_eq!(
+            find_closest_after(found, &left),
+            Searching { radius: 600.0 }
+        );
+        left.search.wider = Some(FIND_CLOSEST_MAX_METERS);
+        let furthest = Found {
+            radius: FIND_CLOSEST_MAX_METERS,
+        };
+        assert_eq!(find_closest_after(furthest, &left), Idle);
+
+        let moved = look_up_nearby((FAR_SOUTH.0 - 0.002, FAR_SOUTH.1), None);
+        assert_eq!(find_closest_after(not_found, &moved), Idle);
+        let mut filtered = look_up_nearby(FAR_SOUTH, None);
+        filtered.search.filter.transport.trams = false;
+        assert_eq!(find_closest_after(not_found, &filtered), Idle);
+        let mut lost = look_up_nearby(FAR_SOUTH, None);
+        lost.location = None;
+        assert_eq!(find_closest_after(searching, &lost), Idle);
     }
 
     #[test]
@@ -871,7 +1096,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             Some(CENTER),
-            NearbyFilter::default(),
+            NearbySearch::default(),
             &[],
             &[],
             clock,
@@ -890,7 +1115,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             Some(CENTER),
-            NearbyFilter::default(),
+            NearbySearch::default(),
             &favourites,
             &[],
             clock,
@@ -917,7 +1142,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             None,
-            NearbyFilter::default(),
+            NearbySearch::default(),
             &["10011-1".to_string()],
             &[],
             clock,
@@ -937,7 +1162,7 @@ mod tests {
         let lookup = look_up(
             &conn,
             None,
-            NearbyFilter::default(),
+            NearbySearch::default(),
             &[],
             &["10013-1".to_string()],
             clock,
