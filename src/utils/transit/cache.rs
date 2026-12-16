@@ -26,6 +26,8 @@ pub enum ServerVersion {
     Modified(DateTime<Utc>),
     /// The server answered without a usable `Last-Modified` header.
     Unknown,
+    /// The server answered with an error, such as a bot check's 403.
+    Refused,
     /// The server could not be reached.
     Unreachable,
 }
@@ -46,9 +48,9 @@ pub fn plan(server: ServerVersion, has_cache: bool, cached: Option<DateTime<Utc>
         (ServerVersion::Modified(modified), Some(cached)) if has_cache && cached >= modified => {
             Plan::UseCache
         }
-        // Offline: the cache, if any, is the newest data there is. Without one
-        // the download still runs, so the error says why nothing loaded.
-        (ServerVersion::Unreachable, _) if has_cache => Plan::UseCache,
+        // Offline or refused: the cache, if any, is the newest data there is.
+        // Without one the download still runs, so the error says why nothing loaded.
+        (ServerVersion::Unreachable | ServerVersion::Refused, _) if has_cache => Plan::UseCache,
         _ => Plan::Download,
     }
 }
@@ -67,7 +69,10 @@ pub fn server_version(url: &str) -> ServerVersion {
         }
         Err(e) => {
             log::warn!("Could not check {url} for updates: {e}");
-            ServerVersion::Unreachable
+            match e {
+                ureq::Error::StatusCode(_) => ServerVersion::Refused,
+                _ => ServerVersion::Unreachable,
+            }
         }
     }
 }
@@ -109,13 +114,25 @@ fn download(url: &str, header: &str) -> Result<(String, Option<DateTime<Utc>>), 
     Ok((body, modified))
 }
 
-/// Whether a refresh changed the feed's data in the database.
+/// How sure a refresh is that the database holds the server's newest copy.
+/// Ordered from best to worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Freshness {
+    /// It does.
+    Current,
+    /// The server answered, but the newest copy could not be checked for or
+    /// downloaded, so the data might be outdated.
+    Unconfirmed,
+    /// The server could not be reached.
+    Offline,
+}
+
+/// What a refresh did.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Refreshed {
-    /// A new copy was downloaded and imported.
-    Imported,
-    /// The database already had the newest copy available.
-    Unchanged,
+pub struct Refreshed {
+    /// Whether a copy was downloaded and imported, changing the data.
+    pub imported: bool,
+    pub freshness: Freshness,
 }
 
 /// Brings `feed` in the database at `db_path` up to date with `url`,
@@ -150,12 +167,24 @@ pub fn refresh(
     log::info!("{name}: server {server:?}, saved copy {cached:?}, downloaded {cached_at:?}");
 
     if plan(server, cached_at.is_some(), cached) == Plan::UseCache {
-        if server == ServerVersion::Unreachable {
-            log::info!("{name}: server unreachable, using the database");
-        } else {
-            log::info!("{name}: the database is up to date");
-        }
-        return Ok(Refreshed::Unchanged);
+        let freshness = match server {
+            ServerVersion::Unreachable => {
+                log::info!("{name}: server unreachable, using the database");
+                Freshness::Offline
+            }
+            ServerVersion::Refused => {
+                log::info!("{name}: the server refused the check, using the database");
+                Freshness::Unconfirmed
+            }
+            ServerVersion::Modified(_) | ServerVersion::Unknown => {
+                log::info!("{name}: the database is up to date");
+                Freshness::Current
+            }
+        };
+        return Ok(Refreshed {
+            imported: false,
+            freshness,
+        });
     }
 
     let downloading = Instant::now();
@@ -170,14 +199,35 @@ pub fn refresh(
         import(&mut conn, body)?;
         db::set_server_modified(&conn, feed, modified)?;
         log::info!("{name}: imported in {} ms", started.elapsed().as_millis());
-        Ok(())
+        Ok(modified)
     });
     match result {
-        Ok(()) => Ok(Refreshed::Imported),
+        Ok(modified) => {
+            // A proxy can hand out an older copy than the one the server just
+            // named.
+            let older = match server {
+                ServerVersion::Modified(newest) => modified.is_some_and(|got| got < newest),
+                _ => false,
+            };
+            if older {
+                log::warn!("{name}: the copy downloaded is older than the server's newest");
+            }
+            Ok(Refreshed {
+                imported: true,
+                freshness: if older {
+                    Freshness::Unconfirmed
+                } else {
+                    Freshness::Current
+                },
+            })
+        }
         // A failed import rolled back, so the previous data is still there.
         Err(e) if cached_at.is_some() => {
             log::warn!("Error updating {name}, using the cached copy instead: {e}");
-            Ok(Refreshed::Unchanged)
+            Ok(Refreshed {
+                imported: false,
+                freshness: Freshness::Unconfirmed,
+            })
         }
         Err(e) => Err(e),
     }
@@ -276,7 +326,8 @@ mod tests {
         let path = temp_db("offline");
         cached(&path);
         let refreshed = refresh(Feed::Stops, UNREACHABLE, "ID;", &path, never_import).unwrap();
-        assert_eq!(refreshed, Refreshed::Unchanged);
+        assert!(!refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Offline);
         assert_eq!(stop_count(&path), 1);
     }
 
@@ -288,12 +339,17 @@ mod tests {
 
     /// Serves `body` as an HTML page to every request, like a captive portal.
     fn portal(body: &'static str) -> String {
-        serve(body, "")
+        serve("200 OK", body, "", "")
     }
 
-    /// Serves `body` to every request, with `headers` (each ending in CRLF)
-    /// added to the response.
-    fn serve(body: &'static str, headers: &'static str) -> String {
+    /// Serves `body` to every request, with `head` or `get` (headers, each
+    /// ending in CRLF) added to the responses to those methods.
+    fn serve(
+        status: &'static str,
+        body: &'static str,
+        head: &'static str,
+        get: &'static str,
+    ) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/stops.txt", listener.local_addr().unwrap());
@@ -302,9 +358,14 @@ mod tests {
                 let mut stream = stream.unwrap();
                 let mut request = [0u8; 1024];
                 let _ = stream.read(&mut request);
+                let headers = if request.starts_with(b"HEAD") {
+                    head
+                } else {
+                    get
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
                     body.len()
                 );
             }
@@ -318,7 +379,9 @@ mod tests {
         let path = temp_db("portal");
         let written = cached(&path);
 
-        refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        assert!(!refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Unconfirmed);
         assert_eq!(stop_count(&path), 1);
         let conn = db::open(&path).unwrap();
         assert_eq!(db::cached_at(&conn, Feed::Stops).unwrap(), Some(written));
@@ -342,7 +405,8 @@ mod tests {
             import_nothing(conn, String::new())
         })
         .unwrap();
-        assert_eq!(refreshed, Refreshed::Imported);
+        assert!(refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Current);
         assert_eq!(received, "\u{feff}ID;SiriID;Lat");
         let conn = db::open(&path).unwrap();
         assert!(db::cached_at(&conn, Feed::Stops).unwrap().is_some());
@@ -352,10 +416,8 @@ mod tests {
     /// holds an older copy: how a schedule change was missed in December 2026.
     #[test]
     fn an_old_copy_downloaded_after_the_servers_date_is_replaced() {
-        let url = serve(
-            "ID;SiriID;Lat",
-            "Last-Modified: Tue, 08 Dec 2020 13:18:46 GMT\r\n",
-        );
+        let date = "Last-Modified: Tue, 08 Dec 2020 13:18:46 GMT\r\n";
+        let url = serve("200 OK", "ID;SiriID;Lat", date, date);
         let path = temp_db("old_copy");
         cached(&path);
         let modified = DateTime::parse_from_rfc2822("Tue, 08 Dec 2020 13:18:46 GMT")
@@ -368,7 +430,8 @@ mod tests {
         }
 
         let refreshed = refresh(Feed::Stops, &url, "ID;", &path, import_nothing).unwrap();
-        assert_eq!(refreshed, Refreshed::Imported);
+        assert!(refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Current);
         let conn = db::open(&path).unwrap();
         assert_eq!(
             db::server_modified(&conn, Feed::Stops).unwrap(),
@@ -377,7 +440,32 @@ mod tests {
 
         // Now it is the server's copy, so the next start downloads nothing.
         let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
-        assert_eq!(refreshed, Refreshed::Unchanged);
+        assert!(!refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Current);
+    }
+
+    #[test]
+    fn a_refused_check_keeps_the_database_but_is_not_offline() {
+        let url = serve("403 Forbidden", "Just a moment...", "", "");
+        let path = temp_db("refused");
+        cached(&path);
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, never_import).unwrap();
+        assert!(!refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Unconfirmed);
+    }
+
+    #[test]
+    fn a_download_older_than_the_servers_newest_is_not_confirmed() {
+        let url = serve(
+            "200 OK",
+            "ID;SiriID;Lat",
+            "Last-Modified: Tue, 08 Dec 2020 13:18:46 GMT\r\n",
+            "Last-Modified: Thu, 03 Dec 2020 13:18:46 GMT\r\n",
+        );
+        let path = temp_db("older_download");
+        let refreshed = refresh(Feed::Stops, &url, "ID;", &path, import_nothing).unwrap();
+        assert!(refreshed.imported);
+        assert_eq!(refreshed.freshness, Freshness::Unconfirmed);
     }
 
     #[test]

@@ -143,6 +143,9 @@ pub struct Data {
     /// Set when the last download failed, live departures or announcements,
     /// and cleared by the next one that works.
     pub offline: bool,
+    /// Set when the last check for newer timetables failed, so the saved ones
+    /// might be outdated, and cleared by the next one that works.
+    pub timetable_unconfirmed: bool,
 
     /// The notices last loaded, for the unread count on the Notices tab.
     /// `None` until they first load.

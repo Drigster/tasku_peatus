@@ -6,9 +6,65 @@ use crate::{
     layouts::BOTTOM_BAR_HEIGHT,
 };
 
-/// Says the app is offline, above the bottom bar on every page, like the
-/// update prompt. Hiding it shrinks it to one line there, which opens it
-/// again when tapped; going back online resets it.
+/// What the prompt warns about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Warning {
+    Offline,
+    /// The app is online, but couldn't check for a newer timetable.
+    Outdated,
+}
+
+impl Warning {
+    /// The warning to show, one at a time: being offline already means the
+    /// timetable can't be checked.
+    fn current(offline: bool, timetable_unconfirmed: bool) -> Option<Self> {
+        if offline {
+            Some(Warning::Offline)
+        } else if timetable_unconfirmed {
+            Some(Warning::Outdated)
+        } else {
+            None
+        }
+    }
+
+    fn icon(self) -> Bytes {
+        match self {
+            Warning::Offline => lucide::wifi_off(),
+            Warning::Outdated => lucide::clock_alert(),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Warning::Offline => "You're offline",
+            Warning::Outdated => "Timetable might be outdated",
+        }
+    }
+
+    fn details(self) -> &'static str {
+        match self {
+            Warning::Offline => {
+                "Showing the saved timetables and announcements. Live departures come back once you're online."
+            }
+            Warning::Outdated => {
+                "Couldn't check for a newer timetable, so the saved one is shown. Underlined times might be wrong."
+            }
+        }
+    }
+
+    /// The one line left when hidden.
+    fn short(self) -> &'static str {
+        match self {
+            Warning::Offline => "Offline · showing saved data",
+            Warning::Outdated => "Timetable might be outdated",
+        }
+    }
+}
+
+/// Says the app is offline, or else that the timetable might be outdated,
+/// above the bottom bar on every page, like the update prompt. Hiding it
+/// shrinks it to one line there, which opens it again when tapped; a change
+/// of warning resets it.
 #[derive(PartialEq)]
 pub struct OfflinePrompt;
 impl Component for OfflinePrompt {
@@ -16,14 +72,17 @@ impl Component for OfflinePrompt {
         let theme = use_theme();
         let radio = use_radio(DataChannel::OfflineUpdate);
         let offline = radio.slice(DataChannel::OfflineUpdate, |s| &s.offline);
-        let mut collapsed = use_state(|| false);
+        let unconfirmed = radio.slice(DataChannel::OfflineUpdate, |s| &s.timetable_unconfirmed);
+        // The warning that was hidden.
+        let mut collapsed = use_state(|| None::<Warning>);
         let secondary = theme.read().colors.secondary;
-        let is_offline = *offline.read();
+        let warning = Warning::current(*offline.read(), *unconfirmed.read());
 
-        // Back online resets it, so the next time it opens in full.
+        // Another warning, or none, resets it, so the next one opens in full.
         use_side_effect(move || {
-            if !*offline.read() && *collapsed.peek() {
-                collapsed.set(false);
+            let warning = Warning::current(*offline.read(), *unconfirmed.read());
+            if collapsed.peek().is_some() && *collapsed.peek() != warning {
+                collapsed.set(None);
             }
         });
 
@@ -32,11 +91,11 @@ impl Component for OfflinePrompt {
             .width(Size::Fill)
             .layer(Layer::Relative(FLOATING_LAYER));
 
-        if !is_offline {
+        let Some(warning) = warning else {
             return floating;
-        }
+        };
 
-        if *collapsed.read() {
+        if *collapsed.read() == Some(warning) {
             return floating.child(
                 rect()
                     .width(Size::Fill)
@@ -48,9 +107,9 @@ impl Component for OfflinePrompt {
                     .background(Color::WHITE)
                     .border(Border::new().fill(secondary).width(1.0))
                     .color(Color::BLACK)
-                    .on_press(move |_| collapsed.set(false))
+                    .on_press(move |_| collapsed.set(None))
                     .child(
-                        SvgViewer::new(lucide::wifi_off())
+                        SvgViewer::new(warning.icon())
                             .width(Size::px(14.0))
                             .height(Size::px(14.0)),
                     )
@@ -59,7 +118,7 @@ impl Component for OfflinePrompt {
                             .width(Size::flex(1.0))
                             .font_size(13.0)
                             .max_lines(1)
-                            .text("Offline · showing saved data"),
+                            .text(warning.short()),
                     )
                     .child(
                         SvgViewer::new(lucide::chevron_up())
@@ -83,11 +142,9 @@ impl Component for OfflinePrompt {
                     label()
                         .font_size(16.0)
                         .font_weight(FontWeight::MEDIUM)
-                        .text("You're offline"),
+                        .text(warning.title()),
                 )
-                .child(paragraph().font_size(14.0).span(
-                    "Showing the saved timetables and announcements. Live departures come back once you're online.",
-                ))
+                .child(paragraph().font_size(14.0).span(warning.details()))
                 .child(
                     rect()
                         .width(Size::Fill)
@@ -95,9 +152,22 @@ impl Component for OfflinePrompt {
                         .main_align(Alignment::End)
                         .child(prompt_button("Hide", None, move || {
                             let mut collapsed = collapsed;
-                            collapsed.set(true);
+                            collapsed.set(Some(warning));
                         })),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_warning_at_a_time_and_offline_comes_first() {
+        assert_eq!(Warning::current(false, false), None);
+        assert_eq!(Warning::current(false, true), Some(Warning::Outdated));
+        assert_eq!(Warning::current(true, false), Some(Warning::Offline));
+        assert_eq!(Warning::current(true, true), Some(Warning::Offline));
     }
 }

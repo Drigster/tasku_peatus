@@ -1,6 +1,7 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
+    path::Path,
     rc::Rc,
     sync::{
         Arc,
@@ -9,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::Utc;
 use freya::{
     prelude::*,
     radio::{Radio, RadioSliceMut},
@@ -21,9 +23,10 @@ use crate::{
     launch_config::{Data, DataChannel, RebuildAnswer, RebuildRequest, ms_since_start},
     utils::{
         preferences::app_cache_dir,
+        search::SearchIndex,
         transit::{
             StopTimetables,
-            cache::{LoadError, Refreshed},
+            cache::{Freshness, LoadError, Refreshed},
             db::{self, TimetableEntry, Upgrade},
             parsers::{routes::refresh_routes, stops::StopRadius, stops::refresh_stops},
         },
@@ -33,6 +36,11 @@ use crate::{
 /// How long to wait before trying again when the timetables could not be
 /// loaded from either the server or the database.
 const TIMETABLE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How soon after the last check for newer timetables the app coming to the
+/// front checks again, so that pulling down the notification shade or
+/// answering a dialog doesn't.
+const RECHECK_AFTER_SECONDS: i64 = 60;
 
 /// How far around the user stops are listed.
 const STOPS_RADIUS_METERS: f64 = 150.0;
@@ -176,6 +184,9 @@ struct NearbyState {
     /// database before the freshness check, so it is published only if that
     /// check changed nothing.
     pending: Rc<RefCell<Option<Lookup>>>,
+    /// Epoch seconds of the last check for newer timetables. Wall clock time:
+    /// a monotonic clock stands still while the phone sleeps.
+    checked_at: Rc<Cell<i64>>,
 }
 
 impl NearbyState {
@@ -264,9 +275,175 @@ pub fn use_stops(radio: &Radio<Data, DataChannel>) {
         last: use_hook(|| Rc::new(RefCell::new(None))),
         latest: use_hook(|| Arc::new(AtomicU64::new(0))),
         pending: use_hook(|| Rc::new(RefCell::new(None))),
+        checked_at: use_hook(|| Rc::new(Cell::new(0))),
     };
     use_timetable_database(radio, state.clone());
+    use_timetable_recheck(radio, state.clone());
     use_stops_nearby(radio, state);
+}
+
+/// Brings both feeds up to date. Independent downloads, so they run
+/// concurrently rather than as two network round trips in a row.
+async fn refresh_feeds(
+    db_path: &Path,
+) -> (Result<Refreshed, LoadError>, Result<Refreshed, LoadError>) {
+    smol::future::zip(
+        refresh_stops(db_path.to_path_buf()),
+        refresh_routes(db_path.to_path_buf()),
+    )
+    .await
+}
+
+/// What the offline prompt needs to know about the timetables.
+#[derive(Clone)]
+struct Warnings {
+    offline: RadioSliceMut<Data, bool, DataChannel>,
+    unconfirmed: RadioSliceMut<Data, bool, DataChannel>,
+}
+
+impl Warnings {
+    fn new(radio: &Radio<Data, DataChannel>) -> Self {
+        Self {
+            offline: radio.slice_mut(DataChannel::OfflineUpdate, |s| &mut s.offline),
+            unconfirmed: radio
+                .slice_mut(DataChannel::OfflineUpdate, |s| &mut s.timetable_unconfirmed),
+        }
+    }
+
+    /// Takes in how a refresh of both feeds went. A server that can't be
+    /// reached counts as offline right away, so the outdated warning doesn't
+    /// flash up before the live departures fail too. Only they clear it.
+    fn update(&mut self, stops: Refreshed, routes: Refreshed) {
+        let freshness = stops.freshness.max(routes.freshness);
+        if freshness == Freshness::Offline {
+            self.offline.set_if_modified(true);
+        }
+        self.unconfirmed
+            .set_if_modified(freshness != Freshness::Current);
+    }
+}
+
+/// Whether to check for newer timetables again while the app is in front.
+fn recheck_due(now: i64, checked_at: i64, back_online: bool, unconfirmed: bool) -> bool {
+    // Outside the range also when the clock was set back.
+    !(0..RECHECK_AFTER_SECONDS).contains(&(now - checked_at)) || (back_online && unconfirmed)
+}
+
+/// Checks for newer timetables when the app comes back to the front, and when
+/// it is online again after a check that failed. Going on or offline later than
+/// [`RECHECK_AFTER_SECONDS`] checks too, which does no harm. The timetables
+/// shown stay up meanwhile and are replaced in one step if there are newer ones.
+fn use_timetable_recheck(radio: &Radio<Data, DataChannel>, state: NearbyState) {
+    let ready = radio.slice(DataChannel::StopsUpdate, |s| {
+        &s.transit_data.timetable_ready
+    });
+    let depot_destinations = radio.slice_mut(DataChannel::StopsUpdate, |s| {
+        &mut s.transit_data.depot_destinations
+    });
+    let search_index = radio.slice_mut(DataChannel::SearchUpdate, |s| {
+        &mut s.transit_data.search_index
+    });
+    let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
+    let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
+    let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
+    let warnings = Warnings::new(radio);
+    let focused = use_hook(|| Platform::get().current_window().is_app_focused);
+    let was_offline = use_hook(|| Rc::new(Cell::new(false)));
+
+    use_side_effect(move || {
+        let is_focused = *focused.read();
+        let is_ready = *ready.read();
+        let is_offline = *warnings.offline.read();
+        let back_online = was_offline.replace(is_offline) && !is_offline;
+        let now = Utc::now().timestamp();
+        if !is_ready
+            || !is_focused
+            || !recheck_due(
+                now,
+                state.checked_at.get(),
+                back_online,
+                *warnings.unconfirmed.peek(),
+            )
+        {
+            return;
+        }
+        state.checked_at.set(now);
+        log::info!("Checking for newer timetables again");
+
+        let mut state = state.clone();
+        let mut warnings = warnings.clone();
+        let mut depot_destinations = depot_destinations.clone();
+        let mut search_index = search_index.clone();
+        let location = location.clone();
+        let favourites = favourites.clone();
+        let opened = opened.clone();
+        spawn(async move {
+            let db_path = db::path();
+            let (stops, routes) = refresh_feeds(&db_path).await;
+            let imported = [&stops, &routes]
+                .iter()
+                .any(|feed| feed.as_ref().is_ok_and(|feed| feed.imported));
+            match (stops, routes) {
+                (Ok(stops), Ok(routes)) => warnings.update(stops, routes),
+                (stops, routes) => {
+                    let error = stops.err().or(routes.err()).unwrap();
+                    log::error!("Error checking for newer timetables: {error}");
+                    warnings.unconfirmed.set_if_modified(true);
+                }
+            }
+            if !imported {
+                return;
+            }
+
+            let current = *location.peek();
+            let current_favourites = favourites.peek().clone();
+            let current_opened = opened.peek().clone();
+            let clock = ServiceClock::now();
+            let has_search_index = search_index.peek().is_some();
+            let read = blocking::unblock(move || -> Result<_, LoadError> {
+                let conn = db::open_reader(&db_path)?;
+                let depots = db::depot_destinations(&conn)?;
+                let index = if has_search_index {
+                    Some(Arc::new(SearchIndex::new(db::search_stops(&conn)?)))
+                } else {
+                    None
+                };
+                // Nothing counts as loaded: it was read from the old data.
+                let lookup = look_up(
+                    &conn,
+                    current,
+                    &current_favourites,
+                    &current_opened,
+                    clock,
+                    &HashSet::new(),
+                )?;
+                Ok((depots, index, lookup))
+            })
+            .await;
+
+            // A lookup still running read the old data, or skipped stops
+            // whose old timetables were loaded: don't publish it.
+            state.latest.fetch_add(1, Ordering::Relaxed);
+            // No await from here on, so no render sees the stops without
+            // their timetables.
+            state.timetables.write().stops.clear();
+            match read {
+                Ok((depots, index, lookup)) => {
+                    *depot_destinations.write() = depots;
+                    if index.is_some() {
+                        search_index.set(index);
+                    }
+                    state.apply(lookup);
+                    log::info!("Showing the newer timetables");
+                }
+                Err(e) => {
+                    log::error!("Error reading the newer timetables: {e}");
+                    // Looked up again on the next tick.
+                    *state.last.borrow_mut() = None;
+                }
+            }
+        });
+    });
 }
 
 /// Brings both feeds in the database up to date, then marks the timetables
@@ -284,6 +461,7 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
     let location = radio.slice(DataChannel::LocationUpdate, |s| &s.location);
     let favourites = radio.slice(DataChannel::FavouritesUpdate, |s| &s.favourites);
     let opened = radio.slice(DataChannel::SearchUpdate, |s| &s.opened_stops);
+    let mut warnings = Warnings::new(radio);
 
     use_hook(|| {
         let mut state = state.clone();
@@ -357,23 +535,22 @@ fn use_timetable_database(radio: &Radio<Data, DataChannel>, state: NearbyState) 
                 }
             });
 
-            // Independent downloads, so run them concurrently rather than
-            // serializing two network round trips at startup. Without a
-            // connection and without a database neither can load, so keep
-            // retrying instead of giving up.
+            // Without a connection and without a database neither can load,
+            // so keep retrying instead of giving up.
             let mut unchanged = true;
             loop {
-                let (stops, routes) = smol::future::zip(
-                    refresh_stops(db_path.clone()),
-                    refresh_routes(db_path.clone()),
-                )
-                .await;
+                let (stops, routes) = refresh_feeds(&db_path).await;
                 // A feed that did refresh may have changed the data, even
                 // if the other failed.
-                unchanged &= !matches!(stops, Ok(Refreshed::Imported))
-                    && !matches!(routes, Ok(Refreshed::Imported));
+                unchanged &= ![&stops, &routes]
+                    .iter()
+                    .any(|feed| feed.as_ref().is_ok_and(|feed| feed.imported));
                 match (stops, routes) {
-                    (Ok(_), Ok(_)) => break,
+                    (Ok(stops), Ok(routes)) => {
+                        warnings.update(stops, routes);
+                        state.checked_at.set(Utc::now().timestamp());
+                        break;
+                    }
                     (stops, routes) => {
                         let error = stops.err().or(routes.err()).unwrap();
                         log::error!("Error loading timetables: {error}");
@@ -575,6 +752,17 @@ mod tests {
 
     fn ids(stops: &[StopRadius]) -> Vec<&str> {
         stops.iter().map(|stop| stop.stop_id.as_str()).collect()
+    }
+
+    #[test]
+    fn timetables_are_checked_again_after_a_while_or_back_online() {
+        assert!(!recheck_due(1030, 1000, false, false), "just checked");
+        assert!(recheck_due(1060, 1000, false, false));
+        assert!(recheck_due(900, 1000, false, false), "clock set back");
+        // Back online only matters if the last check failed.
+        assert!(recheck_due(1005, 1000, true, true));
+        assert!(!recheck_due(1005, 1000, true, false));
+        assert!(!recheck_due(1005, 1000, false, true));
     }
 
     /// 120 m south of Viru 10001-1, and 164 m from its sister 10001-2.
