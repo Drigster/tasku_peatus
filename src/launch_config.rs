@@ -51,6 +51,9 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
     radio_station
         .write_channel(DataChannel::NoUpdate)
         .favourites = favourites;
+    let settings = crate::utils::settings::load();
+    crate::utils::log_file::set_detailed(settings.detailed_log());
+    radio_station.write_channel(DataChannel::NoUpdate).settings = settings;
 
     LaunchConfig::new()
         .with_task(move |_| async move {
@@ -118,6 +121,9 @@ pub struct Data {
     /// Favourite stop ids, in the order they were added.
     pub favourites: Vec<String>,
 
+    /// What the user chose on the settings page.
+    pub settings: crate::utils::settings::Settings,
+
     /// What is typed in the search box, kept across tab switches.
     pub search_query: String,
     /// The ids of the expanded search results, whose departures are loaded.
@@ -173,6 +179,7 @@ pub enum DataChannel {
     TickUpdate,
     OfflineUpdate,
     NoticesUpdate,
+    SettingsUpdate,
 }
 
 impl RadioChannel<Data> for DataChannel {}

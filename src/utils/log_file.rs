@@ -12,7 +12,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::Local;
@@ -33,7 +36,31 @@ const SESSION_PREFIX: &str = "session-";
 const SESSION_EXTENSION: &str = ".log";
 
 /// This session's log file, once the logger is installed.
-static SESSION_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static SESSION_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// What the platform logger shows, once the logger is installed.
+static PLATFORM_FILTER: OnceLock<LevelFilter> = OnceLock::new();
+
+/// Whether the app's debug records go to the file too.
+static DETAILED: AtomicBool = AtomicBool::new(false);
+
+/// Starts or stops keeping the app's debug records in the file.
+pub fn set_detailed(detailed: bool) {
+    DETAILED.store(detailed, Ordering::Relaxed);
+    update_max_level();
+}
+
+/// Lets through what the platform logger or the file wants.
+fn update_max_level() {
+    let file = if DETAILED.load(Ordering::Relaxed) {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Info
+    };
+    if let Some(platform) = PLATFORM_FILTER.get() {
+        log::set_max_level(file.max(*platform));
+    }
+}
 
 fn logs_dir() -> PathBuf {
     app_cache_dir().join("logs")
@@ -74,12 +101,17 @@ fn old_path(path: &Path) -> PathBuf {
     path.with_extension("log.old")
 }
 
-/// Whether a record goes to the file: the app's from info up, everything
-/// else only when it is a warning or an error.
-fn kept_in_file(metadata: &Metadata) -> bool {
+/// Whether a record goes to the file: the app's from info up, or from debug up
+/// in a `detailed` log, everything else only when it is a warning or an error.
+fn kept_in_file(metadata: &Metadata, detailed: bool) -> bool {
     let target = metadata.target();
     let from_app = target == APP_TARGET || target.starts_with("tasku_peatus::");
-    metadata.level() <= if from_app { Level::Info } else { Level::Warn }
+    metadata.level()
+        <= match (from_app, detailed) {
+            (true, true) => Level::Debug,
+            (true, false) => Level::Info,
+            (false, _) => Level::Warn,
+        }
 }
 
 /// One line of the file.
@@ -154,14 +186,14 @@ struct Logger {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        kept_in_file(metadata) || self.platform.enabled(metadata)
+        kept_in_file(metadata, DETAILED.load(Ordering::Relaxed)) || self.platform.enabled(metadata)
     }
 
     fn log(&self, record: &Record) {
         if record.level() <= self.platform_filter && self.platform.enabled(record.metadata()) {
             self.platform.log(record);
         }
-        if kept_in_file(record.metadata())
+        if kept_in_file(record.metadata(), DETAILED.load(Ordering::Relaxed))
             && let Ok(mut file) = self.file.lock()
         {
             file.write(&format_line(record));
@@ -193,7 +225,8 @@ pub fn init(platform: Box<dyn Log>, platform_filter: LevelFilter) {
         file: Mutex::new(LogFile::open(path)),
     }));
     if log::set_logger(logger).is_ok() {
-        log::set_max_level(platform_filter.max(LevelFilter::Info));
+        let _ = PLATFORM_FILTER.set(platform_filter);
+        update_max_level();
     }
 }
 
@@ -259,16 +292,22 @@ mod tests {
 
     #[test]
     fn the_app_logs_from_info_and_dependencies_only_warnings() {
-        assert!(kept_in_file(&metadata("tasku_peatus::hooks", Level::Info)));
-        assert!(kept_in_file(&metadata("tasku_peatus", Level::Warn)));
-        assert!(!kept_in_file(&metadata(
-            "tasku_peatus::hooks",
-            Level::Debug
-        )));
-        assert!(kept_in_file(&metadata("ureq", Level::Warn)));
-        assert!(!kept_in_file(&metadata("ureq", Level::Info)));
+        let kept = |target, level| kept_in_file(&metadata(target, level), false);
+        assert!(kept("tasku_peatus::hooks", Level::Info));
+        assert!(kept("tasku_peatus", Level::Warn));
+        assert!(!kept("tasku_peatus::hooks", Level::Debug));
+        assert!(kept("ureq", Level::Warn));
+        assert!(!kept("ureq", Level::Info));
         // A crate whose name only starts the same way is a dependency.
-        assert!(!kept_in_file(&metadata("tasku_peatus_extra", Level::Info)));
+        assert!(!kept("tasku_peatus_extra", Level::Info));
+    }
+
+    #[test]
+    fn a_detailed_log_adds_only_the_apps_debug_records() {
+        let kept = |target, level| kept_in_file(&metadata(target, level), true);
+        assert!(kept("tasku_peatus::hooks", Level::Debug));
+        assert!(!kept("tasku_peatus::hooks", Level::Trace));
+        assert!(!kept("ureq", Level::Info));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use chrono::{DateTime, Local};
 use freya::{
     animation::{AnimNum, Ease, OnCreation, use_animation},
     icons::lucide,
@@ -9,7 +10,10 @@ use crate::{
     components::{CARD_LAYER, TripStops, shadow_behind},
     launch_config::DataChannel,
     pages::DISRUPTION_COLOR,
-    utils::transit::{db::TripRef, parsers::routes::RouteType},
+    utils::{
+        settings::LiveTimes,
+        transit::{db::TripRef, parsers::routes::RouteType},
+    },
 };
 
 /// Depot runs terminate at the depot instead of serving the line, so they are
@@ -18,6 +22,13 @@ const DEPOT_TIME_COLOR: Color = Color::from_rgb(0x9c, 0x16, 0x30);
 
 pub(crate) fn format_time(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
+/// The local clock time at `timestamp`, in epoch seconds.
+fn clock_time(timestamp: i64) -> String {
+    DateTime::from_timestamp(timestamp, 0)
+        .map(|time| time.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// The countdown column's two lines, a large value and a small unit, for a
@@ -109,6 +120,14 @@ impl Component for DepartureComponent {
             until.saturating_sub(elapsed.min(u32::MAX as i64) as u32)
         });
 
+        // The clock time it leaves at instead, if the user prefers that.
+        let live_times = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.live_times);
+        let live_clock_time = self
+            .departure_times
+            .until
+            .filter(|_| *live_times.read() == LiveTimes::ClockTime)
+            .map(|until| clock_time(radio.read().departures_fetched_at + i64::from(until)));
+
         let (transport_icon, transport_color) = self.route_type.get_transport_icon_and_color();
 
         // A current disruption names this route.
@@ -145,6 +164,7 @@ impl Component for DepartureComponent {
 
         // The user's stop in the trip view shows what the row shows.
         let here_time = match countdown {
+            _ if live_clock_time.is_some() => live_clock_time.clone().unwrap_or_default(),
             Some(seconds) => match countdown_text(seconds) {
                 (value, _) if value == "now" => value,
                 (value, unit) => format!("in {value} {unit}"),
@@ -279,6 +299,17 @@ impl Component for DepartureComponent {
                                     .center()
                                     .children({
                                         match countdown {
+                                            // Bold, like the countdown: only
+                                            // live times are.
+                                            _ if live_clock_time.is_some() => vec![
+                                                label()
+                                                    .color(text_primary)
+                                                    .font_size(20.0)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .max_lines(1)
+                                                    .text(live_clock_time.unwrap_or_default())
+                                                    .into_element(),
+                                            ],
                                             Some(departure_time) => {
                                                 let (value, unit) = countdown_text(departure_time);
 

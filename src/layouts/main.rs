@@ -16,34 +16,38 @@ use crate::{
     utils::{log_file, notices::Notice},
 };
 
+/// The space the system bars take at the top, right, bottom and left of the
+/// window. It doesn't change per frame, so it is resolved once: on Android
+/// that is a full JNI round trip (attach thread, load class by name, static
+/// call) and must not run on every render.
+pub(crate) fn bar_insets() -> (f32, f32, f32, f32) {
+    #[cfg(target_os = "android")]
+    {
+        /// Physical pixels per logical one.
+        const SCALE: f32 = 2.625;
+        static INSETS: std::sync::LazyLock<(f32, f32, f32, f32)> =
+            std::sync::LazyLock::new(|| match crate::utils::jni_utils::get_bar_sizes() {
+                Ok((top, right, bottom, left)) => {
+                    (top / SCALE, right / SCALE, bottom / SCALE, left / SCALE)
+                }
+                Err(e) => {
+                    log::error!("Error getting bar sizes: {e:?}");
+                    (0.0, 0.0, 0.0, 0.0)
+                }
+            });
+        *INSETS
+    }
+    #[cfg(not(target_os = "android"))]
+    (0.0, 0.0, 0.0, 0.0)
+}
+
 #[derive(PartialEq)]
 pub struct AppLayout;
 impl Component for AppLayout {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
 
-        // System bar insets don't change per frame, so resolve them once. On
-        // Android this is a full JNI round trip (attach thread, load class by
-        // name, static call) and must not run on every render.
-        let offsets: (f32, f32, f32, f32) = use_hook(|| {
-            #[cfg(target_os = "android")]
-            {
-                match crate::utils::jni_utils::get_bar_sizes() {
-                    Ok(offsets) => offsets,
-                    Err(e) => {
-                        log::error!("Error getting bar sizes: {e:?}");
-                        (0.0, 0.0, 0.0, 0.0)
-                    }
-                }
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                (0.0, 0.0, 0.0, 0.0)
-            }
-        });
-
-        let scale_factor: State<f32> = use_state(|| 2.625);
-        let scale = *scale_factor.read();
+        let insets = bar_insets();
 
         // Whether the log was just copied, or failed to.
         let copied = use_state(|| None::<bool>);
@@ -62,11 +66,15 @@ impl Component for AppLayout {
 
         let route = RouterContext::get().current::<Route>();
         let on_logs = route == Route::Logs;
+        // Opened from the More tab and left with the back arrow.
+        let on_subpage = on_logs || route == Route::Settings;
         let title = match route {
             Route::Timetable => "Timetable",
             Route::Favourites => "Favourites",
             Route::Search => "Search",
             Route::Notices => "Announcements",
+            Route::More => "More",
+            Route::Settings => "Settings",
             Route::Logs => "Logs",
         };
 
@@ -76,12 +84,7 @@ impl Component for AppLayout {
         };
 
         rect()
-            .padding((
-                offsets.0 / scale,
-                offsets.1 / scale,
-                offsets.2 / scale,
-                offsets.3 / scale,
-            ))
+            .padding(insets)
             .expanded()
             .content(Content::Flex)
             .background(background_color)
@@ -98,14 +101,14 @@ impl Component for AppLayout {
                             .blur(4.0)
                             .color(Color::BLACK.with_a(64)),
                     )
-                    // Back and copy on the logs page, the logs button on the
-                    // right of the others; the side without a button stays
-                    // empty so the title stays centred.
+                    // Back on the pages opened from More, and copy on the logs
+                    // page. A side without a button stays empty so the title
+                    // stays centred.
                     .child(bar_button(
-                        on_logs.then(|| SvgViewer::new(lucide::arrow_left())),
+                        on_subpage.then(|| SvgViewer::new(lucide::arrow_left())),
                         title_color,
-                        || {
-                            log::info!("Closed the logs page");
+                        move || {
+                            log::info!("Closed the {} page", title.to_lowercase());
                             RouterContext::get().go_back();
                         },
                     ))
@@ -119,20 +122,15 @@ impl Component for AppLayout {
                         ),
                     )
                     .child(bar_button(
-                        Some(SvgViewer::new(match *copied.read() {
-                            _ if !on_logs => lucide::scroll_text(),
-                            None => lucide::copy(),
-                            Some(true) => lucide::check(),
-                            Some(false) => lucide::x(),
-                        })),
+                        on_logs.then(|| {
+                            SvgViewer::new(match *copied.read() {
+                                None => lucide::copy(),
+                                Some(true) => lucide::check(),
+                                Some(false) => lucide::x(),
+                            })
+                        }),
                         title_color,
-                        move || {
-                            if on_logs {
-                                copy_log(copied, copy_warning);
-                            } else {
-                                RouterContext::get().push(Route::Logs);
-                            }
-                        },
+                        move || copy_log(copied, copy_warning),
                     )),
             )
             .child(RebuildPrompt)
@@ -145,9 +143,7 @@ impl Component for AppLayout {
                     .height(Size::flex(1.0))
                     .child(Outlet::<Route>::new()),
             )
-            // The logs page is reached from the top bar and left with its
-            // back arrow; the tabs are for the stop lists and the notices.
-            .maybe_child((!on_logs).then(|| {
+            .maybe_child((!on_subpage).then(|| {
                 rect()
                     .width(Size::Fill)
                     .height(Size::px(BOTTOM_BAR_HEIGHT))
@@ -200,6 +196,15 @@ impl Component for AppLayout {
                         title_color,
                         unread,
                         disruption.then_some(DISRUPTION_COLOR),
+                    ))
+                    .child(tab(
+                        lucide::ellipsis(),
+                        "More",
+                        Route::More,
+                        &route,
+                        title_color,
+                        0,
+                        None,
                     ))
                     .into_element()
             }))

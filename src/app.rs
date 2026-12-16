@@ -7,10 +7,11 @@ use freya::{
 use crate::{
     hooks::{use_departures, use_location, use_notices, use_stops, use_ticker},
     launch_config::{Data, DataChannel},
+    utils::settings::StartPage,
 };
 use crate::{
     layouts::AppLayout,
-    pages::{Favourites, Logs, Notices, Search, Timetable},
+    pages::{Favourites, Logs, More, Notices, Search, Settings, Timetable},
 };
 
 fn custom_theme() -> Theme {
@@ -36,7 +37,12 @@ pub fn app() -> impl IntoElement {
     use_ticker(&radio);
     use_notices(&radio);
 
-    Router::<Route>::new(|| RouterConfig::default().with_initial_path(Route::Timetable))
+    let start_page = match radio.read().settings.start_page {
+        StartPage::Nearby => Route::Timetable,
+        StartPage::Favourites => Route::Favourites,
+        StartPage::Search => Route::Search,
+    };
+    Router::<Route>::new(move || RouterConfig::default().with_initial_path(start_page.clone()))
 }
 
 #[derive(Routable, Clone, PartialEq)]
@@ -51,6 +57,10 @@ pub enum Route {
         Search,
         #[route("/notices")]
         Notices,
+        #[route("/more")]
+        More,
+        #[route("/settings")]
+        Settings,
         #[route("/logs")]
         Logs,
 }
