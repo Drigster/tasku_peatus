@@ -163,6 +163,11 @@ impl Component for Search {
                             input.trailing(
                                 rect()
                                     .padding((0.0, 10.0, 0.0, 4.0))
+                                    .cursor(CursorIcon::Pointer)
+                                    // On desktop the input takes the whole click on mouse down.
+                                    .on_pointer_down(|e: Event<PointerEventData>| {
+                                        e.stop_propagation();
+                                    })
                                     .on_press(move |_| {
                                         log::info!("Cleared the search");
                                         clear_query.set(String::new());

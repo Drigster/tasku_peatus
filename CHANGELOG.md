@@ -36,6 +36,7 @@ All notable changes to Tasku Peatus. The format follows
   its copy with the server's. Saved timetables are downloaded once more after updating.
 - **Stuck live departures:** a request that never got an answer could stop the live
   departures from refreshing. It now gives up after 20 seconds.
+- **Clearing the search on a computer:** clicking the x in the search box did nothing.
 
 ## [0.8.1] - 2026-12-07
 
