@@ -5,7 +5,7 @@ use freya::prelude::*;
 use crate::utils::log_file;
 
 /// How much of the end of the log the page shows.
-const SHOWN_BYTES: u64 = 64 * 1024;
+pub(crate) const SHOWN_BYTES: u64 = 64 * 1024;
 
 /// How long to give the first lines to lay out before scrolling to the end.
 const LAYOUT_WAIT: Duration = Duration::from_millis(100);

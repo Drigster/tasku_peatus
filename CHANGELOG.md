@@ -6,6 +6,10 @@ All notable changes to Tasku Peatus. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Copy the log:** a button on the Logs page copies the log to the clipboard.
+
 ### Fixed
 
 - **Outdated timetables:** the app could keep an old timetable after a new one came out,
