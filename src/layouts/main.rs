@@ -163,9 +163,16 @@ impl Component for AppLayout {
                         move || copy_log(shown_log.peek().clone(), copied, copy_warning),
                     )),
             )
-            .child(RebuildPrompt)
-            .child(UpdatePrompt)
-            .child(OfflinePrompt)
+            // Over the page, above the bottom bar, one above the other.
+            .child(
+                rect()
+                    .position(Position::new_absolute().bottom(BOTTOM_BAR_HEIGHT).left(0.0))
+                    .width(Size::Fill)
+                    .layer(Layer::Relative(FLOATING_LAYER))
+                    .child(RebuildPrompt)
+                    .child(UpdatePrompt)
+                    .child(OfflinePrompt),
+            )
             .child(copy_warning_popup(on_logs, copy_warning))
             .child(
                 rect()
@@ -315,6 +322,9 @@ fn copy_warning_popup(on_logs: bool, mut open: State<bool>) -> Popup {
                 )
         })
 }
+
+/// Above the cards and their shadows, for the prompts over the page.
+const FLOATING_LAYER: i16 = 64;
 
 pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 56.0;
 

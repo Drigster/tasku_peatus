@@ -1,9 +1,8 @@
 use freya::{icons::lucide, prelude::*, radio::use_radio};
 
 use crate::{
-    components::{FLOATING_LAYER, card_shadow, prompt_button},
+    components::{card_shadow, prompt_button},
     launch_config::DataChannel,
-    layouts::BOTTOM_BAR_HEIGHT,
     utils::language::tr,
 };
 
@@ -59,7 +58,7 @@ impl Warning {
 }
 
 /// Says the app is offline, or else that the timetable might be outdated,
-/// above the bottom bar on every page, like the update prompt. Hiding it
+/// on every page, like the update prompt. Hiding it
 /// shrinks it to one line there, which opens it again when tapped; a change
 /// of warning resets it.
 #[derive(PartialEq)]
@@ -83,17 +82,14 @@ impl Component for OfflinePrompt {
             }
         });
 
-        let floating = rect()
-            .position(Position::new_absolute().bottom(BOTTOM_BAR_HEIGHT).left(0.0))
-            .width(Size::Fill)
-            .layer(Layer::Relative(FLOATING_LAYER));
+        let prompt = rect().width(Size::Fill);
 
         let Some(warning) = warning else {
-            return floating;
+            return prompt;
         };
 
         if *collapsed.read() == Some(warning) {
-            return floating.child(
+            return prompt.child(
                 rect()
                     .width(Size::Fill)
                     .padding((4.0, 12.0))
@@ -125,7 +121,7 @@ impl Component for OfflinePrompt {
             );
         }
 
-        floating.padding(8.0).child(
+        prompt.padding(8.0).child(
             rect()
                 .width(Size::Fill)
                 .padding(12.0)
