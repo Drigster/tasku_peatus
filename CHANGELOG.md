@@ -18,6 +18,8 @@ All notable changes to Tasku Peatus. The format follows
   500 m), whether nearby stops show buses, trams and trolleybuses, minutes left or clock time
   for live departures, and whether to check for app updates. It also shows when the
   timetables were downloaded, and tapping that downloads them again.
+- **Android's back button:** closes an open sheet or popup, goes back from a page, then to
+  the start page, then leaves the app. It did nothing before.
 - **Copy the log:** a button on the Logs page copies the log to the clipboard,
   and reminds you that it includes your location.
 

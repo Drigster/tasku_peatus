@@ -3,7 +3,7 @@ use freya::{
     prelude::*,
 };
 
-use crate::layouts::bar_insets;
+use crate::{hooks::use_back_handler, layouts::bar_insets};
 
 /// How far the sheet has to be dragged down to close when let go.
 const CLOSE_DRAG: f32 = 60.0;
@@ -16,7 +16,7 @@ const BACKDROP_ALPHA: f32 = 150.0;
 const UNKNOWN_HEIGHT: f32 = 2000.0;
 
 /// A panel that slides up from the bottom edge, over the page. Closed by
-/// tapping outside it or by dragging its top down; whoever shows it closes it
+/// tapping outside it, by dragging its top down or with the back button; whoever shows it closes it
 /// in `on_close`.
 ///
 /// Always render it, and keep its content while it is closed: it is still
@@ -55,6 +55,11 @@ impl Component for BottomSheet {
         // Where a drag of the top started, and how far down it is.
         let mut drag_start = use_state(|| None::<f32>);
         let mut dragged = use_state(|| 0.0_f32);
+
+        use_back_handler(self.open, {
+            let on_close = self.on_close.clone();
+            move || on_close.call(())
+        });
 
         let animation = use_animation_with_dependencies(&self.open, |conf, open| {
             conf.on_creation(OnCreation::Finish);

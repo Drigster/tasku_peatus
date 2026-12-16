@@ -5,7 +5,9 @@ use freya::{
 };
 
 use crate::{
-    components::card_shadow, launch_config::DataChannel, pages::change_settings,
+    components::{card_shadow, input_keys},
+    launch_config::DataChannel,
+    pages::change_settings,
     utils::settings::FixedPlace,
 };
 
@@ -101,6 +103,7 @@ fn field(
         .child(
             Input::new(value.into_writable())
                 .placeholder(example)
+                .on_pre_key_down(input_keys)
                 .width(Size::Fill)
                 .padding(Gaps::new(14.0, 12.0, 14.0, 12.0))
                 .corner_radius(6.0)

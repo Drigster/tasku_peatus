@@ -46,6 +46,12 @@ object AndroidUiHelper {
         }
     }
 
+    /** Puts the app in the background, as the home button does. */
+    @JvmStatic
+    fun leaveApp(context: Context) {
+        resolveActivity(context)?.moveTaskToBack(true)
+    }
+
     private fun resolveActivity(context: Context): Activity? {
         if (context is Activity) {
             return context

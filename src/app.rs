@@ -37,11 +37,7 @@ pub fn app() -> impl IntoElement {
     use_ticker(&radio);
     use_notices(&radio);
 
-    let start_page = match radio.read().settings.start_page {
-        StartPage::Nearby => Route::Timetable,
-        StartPage::Favourites => Route::Favourites,
-        StartPage::Search => Route::Search,
-    };
+    let start_page = Route::from(radio.read().settings.start_page);
     Router::<Route>::new(move || RouterConfig::default().with_initial_path(start_page.clone()))
 }
 
@@ -65,4 +61,14 @@ pub enum Route {
         CustomLocation,
         #[route("/logs")]
         Logs,
+}
+
+impl From<StartPage> for Route {
+    fn from(page: StartPage) -> Self {
+        match page {
+            StartPage::Nearby => Route::Timetable,
+            StartPage::Favourites => Route::Favourites,
+            StartPage::Search => Route::Search,
+        }
+    }
 }

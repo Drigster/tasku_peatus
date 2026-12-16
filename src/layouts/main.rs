@@ -11,6 +11,7 @@ use freya::{
 use crate::{
     app::Route,
     components::{OfflinePrompt, RebuildPrompt, UpdatePrompt, prompt_button},
+    hooks::{close_on_back, use_back_handler},
     launch_config::DataChannel,
     pages::{DISRUPTION_COLOR, SHOWN_BYTES},
     utils::{log_file, notices::Notice},
@@ -81,6 +82,29 @@ impl Component for AppLayout {
             Route::Logs => "Logs",
         };
 
+        use_back_handler(on_logs && *copy_warning.read(), move || {
+            let mut copy_warning = copy_warning;
+            copy_warning.set(false);
+        });
+        let start_page = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.start_page);
+        let on_back = {
+            let route = route.clone();
+            move || {
+                let start = Route::from(*start_page.peek());
+                if close_on_back() {
+                    log::info!("Back: closed what was open");
+                } else if on_subpage {
+                    close_page(title);
+                } else if route != start {
+                    log::info!("Back: to the start page");
+                    RouterContext::get().replace(start);
+                } else {
+                    log::info!("Back: leaving the app");
+                    leave_app();
+                }
+            }
+        };
+
         let (background_color, title_color) = {
             let theme = theme.read();
             (theme.colors.secondary, theme.colors.text_secondary)
@@ -91,6 +115,12 @@ impl Component for AppLayout {
             .expanded()
             .content(Content::Flex)
             .background(background_color)
+            // Android's back button and gesture.
+            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                if e.key == Key::Named(NamedKey::BrowserBack) {
+                    on_back();
+                }
+            })
             .child(
                 rect()
                     .width(Size::Fill)
@@ -110,10 +140,7 @@ impl Component for AppLayout {
                     .child(bar_button(
                         on_subpage.then(|| SvgViewer::new(lucide::arrow_left())),
                         title_color,
-                        move || {
-                            log::info!("Closed the {} page", title.to_lowercase());
-                            RouterContext::get().go_back();
-                        },
+                        move || close_page(title),
                     ))
                     .child(
                         rect().width(Size::flex(1.0)).center().child(
@@ -211,6 +238,21 @@ impl Component for AppLayout {
                     ))
                     .into_element()
             }))
+    }
+}
+
+/// Goes back from a page opened from the More tab.
+fn close_page(title: &str) {
+    log::info!("Closed the {} page", title.to_lowercase());
+    RouterContext::get().go_back();
+}
+
+/// Puts the app in the background, as the home button does, so it is still
+/// there on return. Only Android has a back button to do it with.
+fn leave_app() {
+    #[cfg(target_os = "android")]
+    if let Err(e) = crate::utils::jni_utils::leave_app_android() {
+        log::error!("Could not leave the app: {e}");
     }
 }
 
