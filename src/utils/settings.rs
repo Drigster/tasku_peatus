@@ -28,6 +28,8 @@ pub struct Settings {
     pub developer_mode: bool,
     /// See [`Settings::detailed_log`].
     pub log_details: bool,
+    /// See [`Settings::shows_stop_ids`].
+    pub stop_ids: bool,
 }
 
 impl Settings {
@@ -35,6 +37,11 @@ impl Settings {
     /// mode, where it can be switched off.
     pub fn detailed_log(&self) -> bool {
         self.developer_mode && self.log_details
+    }
+
+    /// Whether stops show their stop id and SIRI id. Only in developer mode.
+    pub fn shows_stop_ids(&self) -> bool {
+        self.developer_mode && self.stop_ids
     }
 }
 
@@ -48,6 +55,7 @@ impl Default for Settings {
             check_updates: true,
             developer_mode: false,
             log_details: false,
+            stop_ids: false,
         }
     }
 }
@@ -257,6 +265,7 @@ mod tests {
                 check_updates: false,
                 developer_mode: true,
                 log_details: true,
+                stop_ids: true,
             };
             save_to(&path, &settings).unwrap();
             assert_eq!(load_from(&path), settings);
@@ -283,6 +292,17 @@ mod tests {
         assert!(settings(true, true).detailed_log());
         assert!(!settings(true, false).detailed_log());
         assert!(!settings(false, true).detailed_log());
+    }
+
+    #[test]
+    fn stop_ids_show_only_in_developer_mode() {
+        let settings = |developer_mode| Settings {
+            developer_mode,
+            stop_ids: true,
+            ..Settings::default()
+        };
+        assert!(settings(true).shows_stop_ids());
+        assert!(!settings(false).shows_stop_ids());
     }
 
     #[test]

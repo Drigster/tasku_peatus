@@ -238,6 +238,15 @@ fn groups(settings: &SettingsSlice) -> Vec<(&'static str, Vec<Setting>)> {
                     |s| s.log_details,
                     |s, on| s.log_details = on,
                 ),
+                Setting::new(
+                    settings,
+                    lucide::hash(),
+                    "Stop IDs",
+                    &[true, false],
+                    on_off,
+                    |s| s.stop_ids,
+                    |s, on| s.stop_ids = on,
+                ),
             ],
         ));
     }

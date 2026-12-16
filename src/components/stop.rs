@@ -34,6 +34,14 @@ fn heading(stop: &StopRadius) -> String {
     }
 }
 
+/// Colour of the ids under or beside a stop's name.
+pub(crate) const STOP_ID_COLOR: Color = Color::from_rgb(110, 110, 110);
+
+/// Both ids of a stop, as developer mode shows them.
+pub(crate) fn stop_ids(stop_id: &str, siri_id: &str) -> String {
+    format!("{stop_id} · SIRI {siri_id}")
+}
+
 /// How many upcoming scheduled departures a row shows.
 const DISPLAYED_SCHEDULED_TIMES: usize = 5;
 
@@ -81,6 +89,13 @@ impl Component for StopComponent {
         // per scope and panic if the sequence differs between runs, so a render
         // that bailed out early used to be a latent crash.
         let theme = use_theme();
+        let radio = use_radio(DataChannel::SettingsUpdate);
+        let ids = radio
+            .read()
+            .settings
+            .shows_stop_ids()
+            .then(|| stop_ids(&self.stop.stop_id, &self.stop.siri_id));
+        let header_height = if ids.is_some() { 48.0 } else { 35.0 };
         let mut open = use_state(|| true);
         let mut animation = use_animation(|conf| {
             conf.on_creation(OnCreation::Finish);
@@ -118,7 +133,7 @@ impl Component for StopComponent {
             .child(
                 rect()
                     .width(Size::Fill)
-                    .height(Size::px(35.0))
+                    .height(Size::px(header_height))
                     .margin((0.0, 4.0, 4.0, 4.0))
                     .child(shadow_behind(6.0))
                     .child(
@@ -167,7 +182,14 @@ impl Component for StopComponent {
                                                     .font_size(20.0)
                                                     .max_lines(1)
                                                     .text(heading(&self.stop)),
-                                            ),
+                                            )
+                                            .maybe_child(ids.map(|ids| {
+                                                label()
+                                                    .color(STOP_ID_COLOR)
+                                                    .font_size(12.0)
+                                                    .max_lines(1)
+                                                    .text(ids)
+                                            })),
                                     ),
                             )
                             .child(rect().width(Size::flex(1.0)))
