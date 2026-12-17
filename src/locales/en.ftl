@@ -60,7 +60,7 @@ find-closest = Find closest
 searching-within = Searching within { $distance }…
 closest-stops = No stops within { $nearby }. Showing the closest, within { $distance }.
 no-favourites = No favourites yet. Tap ☆ on a stop to add it.
-favourites-missing = Your favourite stops aren't in the current timetable.
+favourites-missing = Your favourite stops are no longer in the timetable. Add them again through Search.
 
 ## Search
 
@@ -87,7 +87,7 @@ offline = You're offline
 offline-details = Showing the saved timetables and announcements. Live departures come back once you're online.
 offline-short = Offline · showing saved data
 outdated = Timetable might be outdated
-outdated-details = Couldn't check for a newer timetable, so the saved one is shown. Underlined times might be wrong.
+outdated-details = Couldn't check for timetable updates. Showing the saved timetable, so scheduled times may differ.
 hide = Hide
 later = Later
 download = Download
@@ -122,9 +122,10 @@ all-transport = All
 buses = Buses
 trams = Trams
 trolleybuses = Trolleybuses
-live-times = Live times
-minutes-left = Minutes left
-clock-time = Clock time
+# How live departures show when they leave. The options are examples.
+live-times = Departure times
+minutes-left = In 5 min
+clock-time = 12:45
 check-updates = Check for app updates
 timetables = Timetables
 downloading = Downloading…
@@ -132,7 +133,7 @@ download-failed = Couldn't download
 
 ## Developer settings
 
-developer = Developer
+developer = Developer options
 developer-mode = Developer mode
 taps-left = { $count ->
     [one] { $count } more tap for developer mode

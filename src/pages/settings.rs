@@ -62,6 +62,8 @@ struct Setting {
 #[derive(Clone)]
 struct SettingOption {
     name: String,
+    /// Its name in the sheet, where there is room for more.
+    long_name: Option<String>,
     selected: bool,
     /// Switches to this option and saves it.
     select: Rc<dyn Fn()>,
@@ -86,6 +88,7 @@ impl Setting {
                 let settings = settings.clone();
                 SettingOption {
                     name: value_name(value),
+                    long_name: None,
                     selected: value == current,
                     select: Rc::new(move || {
                         if get(&settings.peek()) == value {
@@ -148,6 +151,7 @@ impl Setting {
                 let settings = settings.clone();
                 SettingOption {
                     name,
+                    long_name: None,
                     selected: *field(&mut current),
                     select: Rc::new(move || {
                         let mut shown = settings.peek().nearby.transport;
@@ -185,9 +189,15 @@ impl Setting {
             |s| s.fixed_place,
             |s, place| s.fixed_place = place,
         );
+        for (option, place) in setting.options.iter_mut().zip(&places) {
+            if *place == Some(FixedPlace::Tartu) {
+                option.long_name = Some(tr!("far-from-stops", place: option.name.clone()));
+            }
+        }
         // Used once its coordinates are entered, also to change them.
         setting.options.push(SettingOption {
             name: FixedPlace::Custom.name(),
+            long_name: None,
             selected: settings.read().fixed_place == Some(FixedPlace::Custom),
             select: Rc::new(|| {
                 RouterContext::get().push(Route::CustomLocation);
@@ -436,12 +446,11 @@ fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
         .iter()
         .map(|option| {
             let select = option.select.clone();
+            let name = option.long_name.as_ref().unwrap_or(&option.name).clone();
             if setting.many {
-                return list_toggle_row(None, option.name.clone(), option.selected, move || {
-                    select()
-                });
+                return list_toggle_row(None, name, option.selected, move || select());
             }
-            list_option_row(option.name.clone(), option.selected, move || {
+            list_option_row(name, option.selected, move || {
                 let mut open = open;
                 select();
                 open.set(false);

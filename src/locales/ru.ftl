@@ -54,15 +54,15 @@ loading = Загрузка…
 ## Nearby and favourites
 
 location-disabled = Геолокация выключена
-waiting-for-location = Определяем местоположение
+waiting-for-location = Ожидание геолокации
 location-error = Ошибка: { $error }
 timetables-failed = Не удалось загрузить расписание. Проверьте подключение к интернету.
-no-stops-within = В радиусе { $distance } остановок нет
+no-stops-within = В радиусе { $distance } нет остановок
 find-closest = Найти ближайшую
 searching-within = Ищем в радиусе { $distance }…
-closest-stops = В радиусе { $nearby } остановок нет. Показаны ближайшие, до { $distance }.
-no-favourites = В избранном пока пусто. Чтобы добавить остановку, нажмите ☆ рядом с ней.
-favourites-missing = Ваших избранных остановок нет в текущем расписании.
+closest-stops = В радиусе { $nearby } нет остановок. Показаны ближайшие в радиусе { $distance }.
+no-favourites = В избранном пока пусто. Чтобы добавить остановку, нажмите ☆ рядом с её названием.
+favourites-missing = Ваших избранных остановок больше нет в расписании. Добавьте их заново через поиск.
 
 ## Search
 
@@ -77,7 +77,7 @@ try-again = Повторить
 no-notices = Сейчас объявлений нет.
 no-current-notices = Действующих объявлений нет.
 earlier-notices = Ранее
-disruption = Сбой движения
+disruption = Сбой в движении
 announcement = Объявление
 new-notice = Новое
 period-from = С { $date }
@@ -89,14 +89,14 @@ offline = Нет подключения к интернету
 offline-details = Показаны сохранённые расписания и объявления. Отправления в реальном времени появятся, когда связь восстановится.
 offline-short = Нет сети · сохранённые данные
 outdated = Расписание может быть устаревшим
-outdated-details = Не удалось проверить, есть ли новое расписание, поэтому показано сохранённое. Подчёркнутое время может быть неверным.
+outdated-details = Не удалось проверить, обновилось ли расписание. Показано сохранённое, время отправлений могло измениться.
 hide = Скрыть
 later = Позже
 download = Скачать
 new-data = Доступны новые данные расписания
-new-data-details = Чтобы получить их, скачайте расписания заново или пока пользуйтесь сохранёнными. Данные добавятся со следующим обновлением расписания.
+new-data-details = Чтобы получить их сейчас, скачайте расписания заново. Можно пока пользоваться сохранёнными: данные добавятся со следующим обновлением.
 download-again = Нужно заново скачать расписания
-download-again-details = Сохранённые расписания нельзя обновить для этой версии приложения. Скачайте их заново, чтобы видеть отправления.
+download-again-details = Сохранённые расписания нельзя обновить для новой версии приложения. Скачайте их заново, чтобы видеть отправления.
 update-available = Доступно обновление
 update-details = Вышла версия { $new }, у вас { $current }. Скачайте её на странице выпуска.
 view-release = Открыть
@@ -111,7 +111,7 @@ departures = Отправления
 updates = Обновления
 language = Язык
 system-language = Как в системе
-start-page = При запуске
+start-page = Начальная страница
 nearby-distance = Радиус поиска
 meters = { $count } м
 kilometers = { $whole }{ $tenth ->
@@ -123,17 +123,17 @@ all-transport = Весь
 buses = Автобусы
 trams = Трамваи
 trolleybuses = Троллейбусы
-live-times = Отправление
-minutes-left = Минуты
-clock-time = Точное время
+live-times = Время отправления
+minutes-left = 5 мин
+clock-time = 12:45
 check-updates = Проверять обновления
 timetables = Расписания
-downloading = Загрузка…
-download-failed = Не удалось
+downloading = Скачивание…
+download-failed = Не удалось скачать
 
 ## Developer settings
 
-developer = Для разработчика
+developer = Параметры разработчика
 developer-mode = Режим разработчика
 taps-left = { $count ->
     [one] Ещё { $count } нажатие до режима разработчика
@@ -142,16 +142,16 @@ taps-left = { $count ->
 }
 detailed-log = Подробный журнал
 stop-ids = ID остановок
-fixed-location = Своё место
+fixed-location = Спуф геолокации
 fixed-location-off = Выкл.
 far-from-stops = { $place } (нет остановок)
 custom-place = Другое
 latitude = Широта
 longitude = Долгота
-paste-hint = Если вставить обе, сначала широту, заполнятся оба поля.
+paste-hint = Можно вставить сразу обе координаты, широта первая.
 use-location = Использовать это место
 saved-logs = Сохранённые журналы
-this-session = Этот сеанс
+this-session = Текущий сеанс
 kilobytes = { $count } КБ
 log-failed = Не удалось прочитать журнал: { $error }
 log-empty = Журнал пуст

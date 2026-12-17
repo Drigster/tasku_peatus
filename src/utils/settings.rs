@@ -174,7 +174,7 @@ impl FixedPlace {
             Self::Ulemiste => "Ülemiste".into(),
             Self::VaikeOismae => "Väike-Õismäe".into(),
             Self::Nomme => "Nõmme".into(),
-            Self::Tartu => tr!("far-from-stops", place: "Tartu"),
+            Self::Tartu => "Tartu".into(),
             Self::Custom => tr!("custom-place"),
         }
     }
