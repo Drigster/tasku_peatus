@@ -46,7 +46,7 @@ find-closest = Leia lähim
 searching-within = Otsin { $distance } raadiuses…
 closest-stops = { $nearby } raadiuses peatusi pole. Näitan lähimaid, kuni { $distance }.
 no-favourites = Lemmikuid veel pole. Lisamiseks puuduta peatuse juures märki ☆.
-favourites-missing = Sinu lemmikpeatusi praeguses sõiduplaanis pole.
+favourites-missing = Sinu lemmikpeatusi pole enam sõiduplaanis. Lisa need otsingu kaudu uuesti.
 
 ## Search
 
@@ -73,7 +73,7 @@ offline = Internetiühendus puudub
 offline-details = Näidatakse salvestatud sõiduplaane ja teateid. Reaalajas väljumised ilmuvad, kui ühendus taastub.
 offline-short = Ühenduseta · salvestatud andmed
 outdated = Sõiduplaan võib olla aegunud
-outdated-details = Uuemat sõiduplaani ei saanud kontrollida, seega näidatakse salvestatut. Allajoonitud ajad võivad olla valed.
+outdated-details = Sõiduplaani uuendusi ei saanud kontrollida. Näitan salvestatud sõiduplaani, plaanilised ajad võivad erineda.
 hide = Peida
 later = Hiljem
 download = Laadi alla
@@ -107,9 +107,9 @@ all-transport = Kõik
 buses = Bussid
 trams = Trammid
 trolleybuses = Trollid
-live-times = Reaalaeg
-minutes-left = Minutid
-clock-time = Kellaaeg
+live-times = Väljumisajad
+minutes-left = 5 min pärast
+clock-time = 12:45
 check-updates = Otsi uuendusi
 timetables = Sõiduplaanid
 downloading = Allalaadimine…
@@ -117,7 +117,7 @@ download-failed = Ei õnnestunud
 
 ## Developer settings
 
-developer = Arendaja
+developer = Arendaja valikud
 developer-mode = Arendajarežiim
 taps-left = { $count ->
     [one] Arendajarežiimini veel { $count } puudutus

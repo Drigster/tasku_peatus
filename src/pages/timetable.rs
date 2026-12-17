@@ -119,7 +119,12 @@ impl Component for NoStopsNearby {
             .spacing(12.0)
             .color(Color::WHITE)
             .maybe(searching.is_some(), |el| el.child(Loader))
-            .child(label().text(message))
+            .child(
+                label()
+                    .width(Size::Fill)
+                    .text_align(TextAlign::Center)
+                    .text(message),
+            )
             .maybe(find == FindClosest::Idle, |el| {
                 el.child(prompt_button(
                     tr!("find-closest"),
