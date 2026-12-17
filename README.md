@@ -17,7 +17,8 @@ Upcoming public transport departures from the stops around you in Tallinn, built
 ## Using the app
 
 The app opens on **Nearby**. It lists the stops within 150 m of where you are, nearest first.
-You can widen that to 300 or 500 m in the settings. Each stop shows its routes, with the next departure times and a countdown in minutes.
+You can widen that to 300 or 500 m in the settings. Each stop shows its routes, with the next
+departure times and a countdown in minutes.
 
 - **Route badges** show the line number. Trams are orange and buses are green. Trams and
   buses have their own icons.
@@ -35,8 +36,8 @@ You can widen that to 300 or 500 m in the settings. Each stop shows its routes, 
 - **Pairs of stops:** when a stop has a stop across the road that serves the opposite
   direction, the app shows it too, so you can catch a bus going the other way.
 - **Timetable data** is downloaded once and kept on your device. The app checks for a
-  newer copy when it starts and when you return to it. If there is no internet, it uses the copy it already has.
-  When a new version of the app needs the data rebuilt, it asks you first, and you can
+  newer copy when it starts and when you return to it. If there is no internet, it uses the
+  copy it already has. When a new version of the app needs the data rebuilt, it asks you first, and you can
   choose to download it now or later.
 - **Languages:** English, Estonian and Russian. The app follows your phone's language, or the
   one you choose in the settings.
