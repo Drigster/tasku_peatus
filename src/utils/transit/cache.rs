@@ -10,12 +10,25 @@
 //! server cannot be reached, or the download fails, the database already holds
 //! the newest data available and is used as it is.
 
-use std::{error::Error, fs, path::Path, time::Instant};
+use std::{
+    error::Error,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, ErrorCode};
 
 use crate::utils::transit::db::{self, Feed};
+
+/// How long the server gets to say whether it has a newer copy. After that the
+/// saved copy is used.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a download may stand still. Not a limit on the whole download,
+/// which can be slow on a bad connection.
+const STALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub type LoadError = Box<dyn Error + Send + Sync>;
 
@@ -63,7 +76,12 @@ fn last_modified<B>(response: &ureq::http::Response<B>) -> Option<DateTime<Utc>>
 
 /// Asks the server for `url`'s `Last-Modified` time.
 pub fn server_version(url: &str) -> ServerVersion {
-    match ureq::head(url).call() {
+    let response = ureq::head(url)
+        .config()
+        .timeout_global(Some(CHECK_TIMEOUT))
+        .build()
+        .call();
+    match response {
         Ok(response) => {
             last_modified(&response).map_or(ServerVersion::Unknown, ServerVersion::Modified)
         }
@@ -105,7 +123,13 @@ pub fn open_db(path: &Path) -> Result<Connection, LoadError> {
 /// to survive. Also gives the `Last-Modified` time of the copy downloaded,
 /// which can differ from what [`server_version`] just said.
 fn download(url: &str, header: &str) -> Result<(String, Option<DateTime<Utc>>), LoadError> {
-    let mut response = ureq::get(url).call()?;
+    let mut response = ureq::get(url)
+        .config()
+        .timeout_connect(Some(STALL_TIMEOUT))
+        .timeout_recv_response(Some(STALL_TIMEOUT))
+        .timeout_per_read(Some(STALL_TIMEOUT))
+        .build()
+        .call()?;
     let modified = last_modified(&response);
     let body = response.body_mut().read_to_string()?;
     if !body.trim_start_matches('\u{feff}').starts_with(header) {

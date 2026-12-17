@@ -13,12 +13,13 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
 use geo::{Distance, Haversine, Point};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::utils::{
     preferences::app_cache_dir,
@@ -350,18 +351,40 @@ pub fn path() -> PathBuf {
     app_cache_dir().join("timetables.sqlite")
 }
 
+/// How long to wait for another connection to let go of the database.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Opens the database at `path`, creating it or rebuilding it on a schema
 /// version change.
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_secs(30))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     // Readers keep reading the old data while an import writes the new.
-    conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    switch_to_wal(&conn)?;
     // The data can always be downloaded again, so a lost last transaction
     // after a power cut is fine; NORMAL skips an fsync per commit.
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     ensure_schema(&mut conn)?;
     Ok(conn)
+}
+
+/// Puts the database in WAL mode, which does nothing if it already is. On the
+/// first start the stops and routes refreshes do this to the new file at the
+/// same time, and SQLite then fails one of them at once, without waiting for
+/// the busy timeout, so the waiting is done here.
+fn switch_to_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let started = Instant::now();
+    loop {
+        match conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(())) {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && started.elapsed() < BUSY_TIMEOUT =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Opens an existing database for reading, without the schema check and
@@ -372,7 +395,7 @@ pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(Duration::from_secs(30))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     Ok(conn)
 }
 
@@ -475,7 +498,7 @@ pub fn upgrade(path: &Path) -> rusqlite::Result<Upgrade> {
 /// timetables again.
 pub fn rebuild(path: &Path) -> rusqlite::Result<()> {
     let mut conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_secs(30))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     recreate(&tx)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1422,6 +1445,34 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// What the stops and routes refreshes do on the first start.
+    #[test]
+    fn a_new_database_can_be_opened_twice_at_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "tasku_peatus_db_open_at_once_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // It's a race, so one round can pass by luck.
+        for round in 0..50 {
+            let path = dir.join(format!("{round}.sqlite"));
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let opens = [(); 2].map(|()| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        open(&path).map(|_| ())
+                    })
+                });
+                for opened in opens {
+                    assert_eq!(opened.join().unwrap(), Ok(()), "round {round}");
+                }
+            });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

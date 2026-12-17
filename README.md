@@ -3,39 +3,61 @@
 Upcoming public transport departures from the stops around you in Tallinn, built with
 [Freya](https://freyaui.dev). Runs on desktop Linux, Android and Sailfish OS.
 
-<p align="center">
-  <img src="docs/screenshots/nearby.png" width="200" alt="Nearby stops and their next departures">
-  <img src="docs/screenshots/favourites.png" width="200" alt="Favourite stops">
-  <img src="docs/screenshots/search.png" width="200" alt="Searching for a stop">
-  <img src="docs/screenshots/notices.png" width="200" alt="Announcements and disruptions">
-</p>
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/nearby.png" width="200" alt="Nearby stops and their next departures"><br>
+      <sub><b>Nearby</b><br>Live departures from the stops around you</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/trip.png" width="200" alt="The stops of a trip, with how late the bus is"><br>
+      <sub><b>Trip</b><br>When it reaches the next stops, and how late it is</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/favourites.png" width="200" alt="Favourite stops"><br>
+      <sub><b>Favourites</b><br>The stops you starred</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/search.png" width="200" alt="Searching for a stop"><br>
+      <sub><b>Search</b><br>Find any stop by name or number</sub>
+    </td>
+  </tr>
+</table>
 
 **[Download the latest release](https://github.com/Drigster/tasku_peatus/releases)**
 
-*Desktop build at the fixed test position in central Tallinn (see Platforms below).*
+*Real departures in central Tallinn on a December afternoon. More pictures are in the
+[gallery](#gallery).*
 
 ## Using the app
 
-The app opens on **Nearby**. It lists the stops within about 150 m of where you are, nearest
-first. Each stop shows its routes, with the next departure times and a countdown in minutes.
+The app opens on **Nearby**. It lists the stops within 150 m of where you are, nearest first.
+You can widen that to 300 or 500 m in the settings. Each stop shows its routes, with the next
+departure times and a countdown in minutes.
 
 - **Route badges** show the line number. Trams are orange and buses are green. Trams and
   buses have their own icons.
-- **Countdown** comes from the live feed, so it is the most accurate time. The times on the
-  right of the countdown are the scheduled ones.
+- **Countdown** comes from the live feed, so it is the most accurate time. The times under the
+  destination are the next departures.
 - **Underlined times** come only from the timetable. The live feed has not confirmed them,
   so they may move or not run.
+- **Tap a departure** to see when it reaches the stops after yours.
 - **Lines that only go to the depot** appear one hour before they leave, not all day.
 - **No stops nearby?** Tap **Find closest**. The app searches a wider area, up to 5 km,
   and shows the nearest stops it finds. It also tells you how far away they are.
 - **Star** a stop to keep it in **Favourites**. Favourites are kept on your device.
-- **Search** finds stops and routes by name or number.
+- **Search** finds stops by name or number.
+- **Notices** has the city's announcements and disruptions.
 - **Pairs of stops:** when a stop has a stop across the road that serves the opposite
   direction, the app shows it too, so you can catch a bus going the other way.
 - **Timetable data** is downloaded once and kept on your device. The app checks for a
-  newer copy when it starts. If there is no internet, it uses the copy it already has.
-  When a new version of the app needs the data rebuilt, it asks you first, and you can
+  newer copy when it starts and when you return to it. If there is no internet, it uses the
+  copy it already has. When a new version of the app needs the data rebuilt, it asks you first, and you can
   choose to download it now or later.
+- **Languages:** English, Estonian and Russian. The app follows your phone's language, or the
+  one you choose in the settings.
+- **Settings** are in the **More** tab: the page the app starts on, the kinds of transport
+  shown, whether departures show the minutes left or the time, and more.
 - **Logs** show what the app has been doing, which helps when reporting a problem. They are
   in the **More** tab in developer mode: tap the version in Settings seven times.
 
@@ -109,3 +131,32 @@ id per line. What is chosen on the settings page is kept in `settings.json` next
 | `testdata/` | Small transit network in the real feed formats, used by the unit tests |
 | `docs/planned-features.md` | Decisions, open questions and expected results for planned features |
 | `docs/benchmarks/` | Benchmark results for data layer changes |
+
+## Gallery
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/notices.png" width="200" alt="Announcements and disruptions"><br>
+      <sub><b>Notices</b><br>Announcements and disruptions from the city</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/find-closest.png" width="200" alt="The closest stops when none are nearby"><br>
+      <sub><b>Find closest</b><br>The nearest stops when none are close by</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/settings.png" width="200" alt="Settings"><br>
+      <sub><b>Settings</b><br>Language, distance, transport and more</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/nearby-et.png" width="200" alt="Nearby stops in Estonian"><br>
+      <sub><b>Eesti keeles</b><br>The app in Estonian</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/nearby-ru.png" width="200" alt="Nearby stops in Russian"><br>
+      <sub><b>По-русски</b><br>The app in Russian</sub>
+    </td>
+  </tr>
+</table>
