@@ -3,18 +3,6 @@
 What is planned for Tasku Peatus, release by release. Plans can change, and there are no
 dates. What is already done is in the [changelog](CHANGELOG.md).
 
-## 0.9.0: settings and languages
-
-Ready, waiting for new screenshots.
-
-- [x] More tab with settings
-- [x] Estonian and Russian
-- [x] **Find closest**, when no stop is nearby
-- [x] Android's back button
-- [x] Warning when the timetable might be outdated
-- [x] Developer mode
-- [ ] New screenshots, with a gallery at the end of the README
-
 ## 0.10.0: updates and About
 
 - [ ] **Updating from the app** on Android, instead of downloading the new version by hand
