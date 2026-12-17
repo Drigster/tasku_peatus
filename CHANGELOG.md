@@ -46,6 +46,7 @@ All notable changes to Tasku Peatus. The format follows
   departures from refreshing. It now gives up after 20 seconds.
 - **Stuck on the spinner at startup:** a timetable server that never answered could hold up the
   start for good. The app now uses the saved timetables after 10 seconds.
+- **Quotes in the city's data:** a field in quotes would have crashed the app.
 - **Clearing the search on a computer:** clicking the x in the search box did nothing.
 
 ## [0.8.1] - 2026-12-07

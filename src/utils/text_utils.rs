@@ -25,7 +25,10 @@ pub fn parse_csv_line(line: &str, delimiter: char) -> Vec<String> {
 fn split_with(regex: &Regex, line: &str) -> Vec<String> {
     regex
         .captures_iter(line)
-        .map(|c| c.get(2).unwrap().as_str().to_string())
+        .map(|c| {
+            let field = c.get(1).or(c.get(2));
+            field.map_or("", |field| field.as_str()).to_string()
+        })
         .collect()
 }
 
@@ -80,6 +83,12 @@ mod tests {
             &parts[..7],
             ["bus", "73", "29400", "29400", "Pärnu mnt depoo", "900", "Z"]
         );
+    }
+
+    #[test]
+    fn quoted_fields_lose_their_quotes_and_keep_delimiters() {
+        let parts = parse_csv_line("10001-2;\"Viru; keskus\";\"\";1002", ';');
+        assert_eq!(&parts[..4], ["10001-2", "Viru; keskus", "", "1002"]);
     }
 
     #[test]
