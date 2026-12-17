@@ -3,16 +3,31 @@
 Upcoming public transport departures from the stops around you in Tallinn, built with
 [Freya](https://freyaui.dev). Runs on desktop Linux, Android and Sailfish OS.
 
-<p align="center">
-  <img src="docs/screenshots/nearby.png" width="200" alt="Nearby stops and their next departures">
-  <img src="docs/screenshots/favourites.png" width="200" alt="Favourite stops">
-  <img src="docs/screenshots/search.png" width="200" alt="Searching for a stop">
-  <img src="docs/screenshots/notices.png" width="200" alt="Announcements and disruptions">
-</p>
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/nearby.png" width="200" alt="Nearby stops and their next departures"><br>
+      <sub><b>Nearby</b><br>Live departures from the stops around you</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/trip.png" width="200" alt="The stops of a trip, with how late the bus is"><br>
+      <sub><b>Trip</b><br>When it reaches the next stops, and how late it is</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/favourites.png" width="200" alt="Favourite stops"><br>
+      <sub><b>Favourites</b><br>The stops you starred</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/search.png" width="200" alt="Searching for a stop"><br>
+      <sub><b>Search</b><br>Find any stop by name or number</sub>
+    </td>
+  </tr>
+</table>
 
 **[Download the latest release](https://github.com/Drigster/tasku_peatus/releases)**
 
-*Desktop build at the fixed test position in central Tallinn (see Platforms below).*
+*Real departures in central Tallinn on a December afternoon. More pictures are in the
+[gallery](#gallery).*
 
 ## Using the app
 
@@ -116,3 +131,32 @@ id per line. What is chosen on the settings page is kept in `settings.json` next
 | `testdata/` | Small transit network in the real feed formats, used by the unit tests |
 | `docs/planned-features.md` | Decisions, open questions and expected results for planned features |
 | `docs/benchmarks/` | Benchmark results for data layer changes |
+
+## Gallery
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/notices.png" width="200" alt="Announcements and disruptions"><br>
+      <sub><b>Notices</b><br>Announcements and disruptions from the city</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/find-closest.png" width="200" alt="The closest stops when none are nearby"><br>
+      <sub><b>Find closest</b><br>The nearest stops when none are close by</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/settings.png" width="200" alt="Settings"><br>
+      <sub><b>Settings</b><br>Language, distance, transport and more</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/nearby-et.png" width="200" alt="Nearby stops in Estonian"><br>
+      <sub><b>Eesti keeles</b><br>The app in Estonian</sub>
+    </td>
+    <td align="center" valign="top" width="220">
+      <img src="docs/screenshots/nearby-ru.png" width="200" alt="Nearby stops in Russian"><br>
+      <sub><b>По-русски</b><br>The app in Russian</sub>
+    </td>
+  </tr>
+</table>
