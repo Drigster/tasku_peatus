@@ -70,7 +70,11 @@ impl Component for AppLayout {
         let route = RouterContext::get().current::<Route>();
         let on_logs = route == Route::Logs;
         // Opened from the More tab or its pages and left with the back arrow.
-        let on_subpage = on_logs || matches!(route, Route::Settings | Route::CustomLocation);
+        let on_subpage = on_logs
+            || matches!(
+                route,
+                Route::Settings | Route::About | Route::Licences | Route::CustomLocation
+            );
         let title = match route {
             Route::Timetable => tr!("timetable"),
             Route::Favourites => tr!("favourites"),
@@ -78,6 +82,8 @@ impl Component for AppLayout {
             Route::Notices => tr!("announcements"),
             Route::More => tr!("more"),
             Route::Settings => tr!("settings"),
+            Route::About => tr!("about"),
+            Route::Licences => tr!("licences"),
             Route::CustomLocation => tr!("custom-location"),
             Route::Logs => tr!("logs"),
         };

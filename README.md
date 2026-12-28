@@ -95,6 +95,12 @@ cargo test
 cargo fmt
 ```
 
+The licences page shows `src/assets/licences.json`. Regenerate it with
+`scripts/licences.sh` before a release or after changing dependencies; it needs
+[cargo-about](https://github.com/EmbarkStudios/cargo-about)
+(`cargo install --locked --features cli cargo-about`). The licences it accepts are listed
+in `about.toml`, and a dependency under any other licence makes it fail.
+
 `src/bench.rs` benchmarks the timetable data layer on a snapshot of the real feeds; see
 the top of that file for how to run it, and [`docs/benchmarks/`](docs/benchmarks/) for
 results.
@@ -128,6 +134,7 @@ id per line. What is chosen on the settings page is kept in `settings.json` next
 | `src/components/`, `src/pages/`, `src/layouts/` | UI |
 | `android/` | Gradle project, Kotlin helpers, build and deploy scripts |
 | `sailfish/` | Cross-compilation sysroot, build and deploy scripts |
+| `scripts/` | `licences.sh`, which regenerates the licences page's data |
 | `testdata/` | Small transit network in the real feed formats, used by the unit tests |
 | `docs/planned-features.md` | Decisions, open questions and expected results for planned features |
 | `docs/benchmarks/` | Benchmark results for data layer changes |

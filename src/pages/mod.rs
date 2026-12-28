@@ -1,7 +1,11 @@
+mod about;
+pub use about::*;
 mod custom_location;
 pub use custom_location::*;
 mod favourites;
 pub use favourites::*;
+mod licences;
+pub use licences::*;
 mod logs;
 mod more;
 mod search;
