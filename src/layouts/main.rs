@@ -73,7 +73,7 @@ impl Component for AppLayout {
         let on_subpage = on_logs
             || matches!(
                 route,
-                Route::Settings | Route::About | Route::CustomLocation
+                Route::Settings | Route::About | Route::Licences | Route::CustomLocation
             );
         let title = match route {
             Route::Timetable => tr!("timetable"),
@@ -83,6 +83,7 @@ impl Component for AppLayout {
             Route::More => tr!("more"),
             Route::Settings => tr!("settings"),
             Route::About => tr!("about"),
+            Route::Licences => tr!("licences"),
             Route::CustomLocation => tr!("custom-location"),
             Route::Logs => tr!("logs"),
         };

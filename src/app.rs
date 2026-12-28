@@ -11,7 +11,10 @@ use crate::{
 };
 use crate::{
     layouts::AppLayout,
-    pages::{About, CustomLocation, Favourites, Logs, More, Notices, Search, Settings, Timetable},
+    pages::{
+        About, CustomLocation, Favourites, Licences, Logs, More, Notices, Search, Settings,
+        Timetable,
+    },
 };
 
 fn custom_theme() -> Theme {
@@ -61,6 +64,8 @@ pub enum Route {
         Settings,
         #[route("/about")]
         About,
+        #[route("/licences")]
+        Licences,
         #[route("/custom-location")]
         CustomLocation,
         #[route("/logs")]

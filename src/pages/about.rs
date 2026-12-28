@@ -1,8 +1,9 @@
 use std::time::Duration;
 
-use freya::{prelude::*, radio::use_radio};
+use freya::{prelude::*, radio::use_radio, router::RouterContext};
 
 use crate::{
+    app::Route,
     launch_config::DataChannel,
     pages::change_settings,
     utils::{language::tr, open_url},
@@ -59,11 +60,14 @@ impl Component for About {
             ),
             (
                 tr!("source-code"),
-                vec![link_text(
-                    tr!("about-source", source: SOURCE_NAME),
-                    SOURCE_NAME,
-                    SOURCE_URL,
-                )],
+                vec![
+                    link_text(
+                        tr!("about-source", source: SOURCE_NAME),
+                        SOURCE_NAME,
+                        SOURCE_URL,
+                    ),
+                    licences_link(),
+                ],
             ),
         ];
 
@@ -233,6 +237,20 @@ fn link_span(text: String) -> Span<'static> {
         .color(Color::WHITE)
         .font_weight(FontWeight::BOLD)
         .text_decoration(TextDecoration::Underline)
+}
+
+/// Opens the licences of the libraries the app is built with.
+fn licences_link() -> Element {
+    rect()
+        .width(Size::Fill)
+        .on_press(|_| {
+            RouterContext::get().push(Route::Licences);
+        })
+        .child(text(
+            vec![link_span(tr!("about-licences"))],
+            TextAlign::Start,
+        ))
+        .into_element()
 }
 
 /// The app's version, small and faint. Pressing it repeatedly switches

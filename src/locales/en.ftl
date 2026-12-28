@@ -24,6 +24,9 @@ about-privacy = Your location stays on your device. The app only sends transport
 about-privacy-updates = Your location stays on your device. The app only sends transport.tallinn.ee the stops whose departures it shows, and checks GitHub for updates.
 about-data = Timetables, live departures and notices come from { $source }.
 about-source = The source code is on { $source }.
+about-licences = Open source licences
+licences = Licences
+licences-intro = Tasku Peatus is built with these open source libraries. Tap a licence to read it.
 custom-location = Custom location
 logs = Logs
 

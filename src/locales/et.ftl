@@ -21,6 +21,9 @@ about-privacy = Sinu asukoht jääb sinu seadmesse. Rakendus saadab lehele trans
 about-privacy-updates = Sinu asukoht jääb sinu seadmesse. Rakendus saadab lehele transport.tallinn.ee ainult peatused, mille väljumisi see näitab, ja otsib GitHubist uuendusi.
 about-data = Sõiduplaanid, reaalajas väljumised ja teated pärinevad lehelt { $source }.
 about-source = Lähtekood on saadaval { $source }is.
+about-licences = Avatud lähtekoodiga litsentsid
+licences = Litsentsid
+licences-intro = Tasku Peatus on tehtud nende avatud lähtekoodiga teekide abil. Puuduta litsentsi, et seda lugeda.
 custom-location = Kohandatud asukoht
 logs = Logi
 
