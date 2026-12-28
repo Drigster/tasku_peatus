@@ -1,6 +1,7 @@
 use super::{LocationBackend, LocationEvents};
 
-/// A fixed position in central Tallinn, for desktop builds without `geoclue`.
+/// A fixed position in central Tallinn, for desktop builds without `geoclue`
+/// and for iOS until it has a CoreLocation backend.
 pub struct MockLocation;
 
 impl LocationBackend for MockLocation {
