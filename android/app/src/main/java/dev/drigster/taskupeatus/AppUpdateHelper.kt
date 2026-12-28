@@ -5,8 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.IntentCompat
 import java.io.File
 
@@ -32,6 +34,21 @@ object AppUpdateHelper {
     /** Tells the Rust side what Android reports about the install session as it runs. */
     @JvmStatic
     external fun onInstallSessionEvent(active: Boolean, progress: Float)
+
+    /** Whether the user has allowed this app to install updates. */
+    @JvmStatic
+    fun canInstallUpdates(context: Context): Boolean =
+        context.packageManager.canRequestPackageInstalls()
+
+    /** Opens Android's screen where the user allows this app to install updates. */
+    @JvmStatic
+    fun openInstallPermissionSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
 
     /** Copies the APK at [path] into an install session and commits it. */
     @JvmStatic

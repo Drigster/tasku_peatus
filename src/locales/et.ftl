@@ -127,6 +127,13 @@ download-failed = Ei õnnestunud
 
 developer = Arendaja valikud
 developer-mode = Arendajarežiim
+permissions = Õigused
+location = Asukoht
+precise = Täpne
+approximate = Ligikaudne
+install-updates = Uuenduste paigaldamine
+allowed = Lubatud
+not-allowed = Keelatud
 taps-left = { $count ->
     [one] Arendajarežiimini veel { $count } puudutus
    *[other] Arendajarežiimini veel { $count } puudutust

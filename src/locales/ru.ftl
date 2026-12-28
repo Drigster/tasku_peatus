@@ -143,6 +143,13 @@ download-failed = Не удалось скачать
 
 developer = Параметры разработчика
 developer-mode = Режим разработчика
+permissions = Разрешения
+location = Местоположение
+precise = Точное
+approximate = Приблизительное
+install-updates = Установка обновлений
+allowed = Разрешено
+not-allowed = Запрещено
 taps-left = { $count ->
     [one] Ещё { $count } нажатие до режима разработчика
     [few] Ещё { $count } нажатия до режима разработчика

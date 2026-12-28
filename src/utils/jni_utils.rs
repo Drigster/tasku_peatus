@@ -461,3 +461,69 @@ fn send_install_event(event: InstallEvent) {
         let _ = events.unbounded_send(event);
     }
 }
+
+/// Whether the user has allowed the app to install updates.
+#[cfg(feature = "self-update")]
+pub fn can_install_updates() -> Result<bool, Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(env, context, "dev.drigster.taskupeatus.AppUpdateHelper")?;
+        env.call_static_method(
+            &class,
+            jni_str!("canInstallUpdates"),
+            jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(context)],
+        )?
+        .z()
+    })
+}
+
+/// Opens Android's screen where the user allows the app to install updates.
+#[cfg(feature = "self-update")]
+pub fn open_install_permission_settings() -> Result<(), Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(env, context, "dev.drigster.taskupeatus.AppUpdateHelper")?;
+        env.call_static_method(
+            &class,
+            jni_str!("openInstallPermissionSettings"),
+            jni_sig!("(Landroid/content/Context;)V"),
+            &[JValue::Object(context)],
+        )?;
+        Ok(())
+    })
+}
+
+/// 2 if precise location is allowed, 1 if only approximate, 0 if neither.
+pub fn location_permission() -> Result<i32, Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(
+            env,
+            context,
+            "dev.drigster.taskupeatus.RustPermissionHelper",
+        )?;
+        env.call_static_method(
+            &class,
+            jni_str!("locationPermission"),
+            jni_sig!("(Landroid/content/Context;)I"),
+            &[JValue::Object(context)],
+        )?
+        .i()
+    })
+}
+
+/// Opens the app's page in Android's settings, which lists its permissions.
+pub fn open_app_settings() -> Result<(), Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(
+            env,
+            context,
+            "dev.drigster.taskupeatus.RustPermissionHelper",
+        )?;
+        env.call_static_method(
+            &class,
+            jni_str!("openAppSettings"),
+            jni_sig!("(Landroid/content/Context;)V"),
+            &[JValue::Object(context)],
+        )?;
+        Ok(())
+    })
+}

@@ -143,6 +143,13 @@ download-failed = Couldn't download
 
 developer = Developer options
 developer-mode = Developer mode
+permissions = Permissions
+location = Location
+precise = Precise
+approximate = Approximate
+install-updates = Install updates
+allowed = Allowed
+not-allowed = Not allowed
 taps-left = { $count ->
     [one] { $count } more tap for developer mode
    *[other] { $count } more taps for developer mode

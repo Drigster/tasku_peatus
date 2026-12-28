@@ -13,6 +13,9 @@ All notable changes to Tasku Peatus. The format follows
   Android asks to allow installs from Tasku Peatus. The prompt says when the install has
   started, and that the app closes once it's done. Elsewhere the button still opens the
   release page.
+- **Permissions in the settings:** on Android, whether the app may use the location, precisely
+  or only roughly, and install updates. Tapping one opens the place in Android's settings
+  where it is changed.
 - **Build without self-updating:** the `self-update` feature, on by default, can be left out
   for a build that neither checks for nor installs updates. On Android it is the
   `noSelfUpdate` flavor.
