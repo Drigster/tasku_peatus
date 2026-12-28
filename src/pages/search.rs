@@ -98,7 +98,10 @@ impl Component for Search {
 
         let (primary, text_primary) = {
             let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
+            (
+                theme.color(ColorRole::Primary),
+                theme.color(ColorRole::TextPrimary),
+            )
         };
         let typed = query.read().clone();
         let index = index.read().clone();

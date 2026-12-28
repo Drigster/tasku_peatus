@@ -71,7 +71,7 @@ impl Component for OfflinePrompt {
         let unconfirmed = radio.slice(DataChannel::OfflineUpdate, |s| &s.timetable_unconfirmed);
         // The warning that was hidden.
         let mut collapsed = use_state(|| None::<Warning>);
-        let secondary = theme.read().colors.secondary;
+        let secondary = theme.read().color(ColorRole::Secondary);
         let warning = Warning::current(*offline.read(), *unconfirmed.read());
 
         // Another warning, or none, resets it, so the next one opens in full.

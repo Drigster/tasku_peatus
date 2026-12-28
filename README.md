@@ -116,7 +116,6 @@ id per line. What is chosen on the settings page is kept in `settings.json` next
 | `geoclue` | Location from GeoClue 1 instead of the fixed position |
 | `scaled` | Fixed 2.375 scale factor, for phone displays without proper scaling |
 | `devtools` | Freya's developer tools |
-| `hotreload` | Freya hot reload, used with `dx serve --hot-patch` |
 
 ## Layout
 

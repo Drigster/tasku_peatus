@@ -86,7 +86,10 @@ impl Component for BottomSheet {
 
         let (background, color) = {
             let theme = theme.read();
-            (theme.colors.secondary, theme.colors.text_secondary)
+            (
+                theme.color(ColorRole::Secondary),
+                theme.color(ColorRole::TextSecondary),
+            )
         };
         let (_, _, bottom_inset, _) = bar_insets();
         let close = {

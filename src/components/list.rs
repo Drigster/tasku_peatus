@@ -18,7 +18,10 @@ impl Component for ListCard {
         let theme = use_theme();
         let (background, color) = {
             let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
+            (
+                theme.color(ColorRole::Primary),
+                theme.color(ColorRole::TextPrimary),
+            )
         };
         let mut card = rect()
             .width(Size::Fill)

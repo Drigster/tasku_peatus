@@ -183,7 +183,7 @@ impl Component for TripStops {
                     );
                     let lines = trip_lines(loaded, trip, "", "", None);
                     let top = first_visible(&lines) as f32 * LINE_HEIGHT;
-                    scroll_controller.scroll_to_y(-(top as i32));
+                    scroll_controller.scroll_to_y(top as f64);
                 }
                 stops.set(Some(loaded.map_err(|e| e.to_string())));
             });
@@ -191,7 +191,10 @@ impl Component for TripStops {
 
         let (text_primary, here_color) = {
             let theme = theme.read();
-            (theme.colors.text_primary, theme.colors.secondary)
+            (
+                theme.color(ColorRole::TextPrimary),
+                theme.color(ColorRole::Secondary),
+            )
         };
         let dimmed = text_primary.with_a(110);
         let line_color = self.line_color;

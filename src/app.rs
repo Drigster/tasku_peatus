@@ -17,13 +17,14 @@ use crate::{
 fn custom_theme() -> Theme {
     let mut theme = dark_theme();
     theme.name = "custom";
-    theme.colors = ColorsSheet {
-        primary: Color::from_rgb(227, 227, 227),
-        secondary: Color::from_rgb(49, 161, 218),
-        text_primary: Color::BLACK,
-        text_secondary: Color::WHITE,
-        ..DARK_COLORS
-    };
+    for (role, color) in [
+        (ColorRole::Primary, Color::from_rgb(227, 227, 227)),
+        (ColorRole::Secondary, Color::from_rgb(49, 161, 218)),
+        (ColorRole::TextPrimary, Color::BLACK),
+        (ColorRole::TextSecondary, Color::WHITE),
+    ] {
+        theme.set_var(role.key(), color);
+    }
     theme
 }
 

@@ -76,7 +76,10 @@ impl Component for SearchResult {
         let rotation = animation.read().1.value();
         let (primary, text_primary) = {
             let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
+            (
+                theme.color(ColorRole::Primary),
+                theme.color(ColorRole::TextPrimary),
+            )
         };
 
         let stop = StopRadius {
