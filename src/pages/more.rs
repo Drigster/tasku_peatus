@@ -18,9 +18,14 @@ impl Component for More {
     fn render(&self) -> impl IntoElement {
         let radio = use_radio(DataChannel::SettingsUpdate);
 
-        let mut rows = vec![page_row(lucide::settings(), tr!("settings"), || {
-            RouterContext::get().push(Route::Settings);
-        })];
+        let mut rows = vec![
+            page_row(lucide::settings(), tr!("settings"), || {
+                RouterContext::get().push(Route::Settings);
+            }),
+            page_row(lucide::info(), tr!("about"), || {
+                RouterContext::get().push(Route::About);
+            }),
+        ];
         if radio.read().settings.developer_mode {
             let shown = radio.slice_mut(DataChannel::ShownLogUpdate, |s| &mut s.shown_log);
             rows.push(page_row(lucide::scroll_text(), tr!("logs"), move || {

@@ -146,3 +146,17 @@ fn row_icon(icon: Bytes, size: f32, color: Color) -> SvgViewer {
         .width(Size::px(size))
         .height(Size::px(size))
 }
+
+/// The name above a card of related rows.
+pub fn section_title(name: String) -> Element {
+    rect()
+        .padding((4.0, 6.0, 0.0, 6.0))
+        .child(
+            label()
+                .font_size(14.0)
+                .font_weight(FontWeight::MEDIUM)
+                .color(Color::WHITE)
+                .text(name),
+        )
+        .into_element()
+}

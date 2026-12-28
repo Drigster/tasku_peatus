@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Debug, rc::Rc, time::Duration};
+use std::{borrow::Cow, fmt::Debug, rc::Rc};
 
 use chrono::{DateTime, Local, Utc};
 use freya::{
@@ -10,7 +10,9 @@ use freya::{
 
 use crate::{
     app::Route,
-    components::{BottomSheet, ListCard, list_option_row, list_row, list_toggle_row},
+    components::{
+        BottomSheet, ListCard, list_option_row, list_row, list_toggle_row, section_title,
+    },
     launch_config::{Data, DataChannel, TimetableDownload},
     pages::open_log,
     utils::{
@@ -370,11 +372,6 @@ impl Component for Settings {
         // The setting last opened, kept while its sheet slides away.
         let picking = use_state(|| None::<&'static str>);
         let sheet_open = use_state(|| false);
-        let mut page_height = use_state(|| 0.0_f32);
-        let mut list_height = use_state(|| 0.0_f32);
-        // Keeps the version at the bottom of the page, or after the last card
-        // once they don't all fit.
-        let gap = (*page_height.read() - *list_height.read() - VERSION_HEIGHT).max(0.0);
 
         use_hook(|| log::info!("Opened the settings page"));
 
@@ -418,17 +415,7 @@ impl Component for Settings {
 
         rect()
             .expanded()
-            .on_sized(move |e: Event<SizedEventData>| {
-                page_height.set_if_modified(e.area.height());
-            })
-            .child(
-                ScrollView::new()
-                    .child(list.on_sized(move |e: Event<SizedEventData>| {
-                        list_height.set_if_modified(e.area.height());
-                    }))
-                    .child(rect().height(Size::px(gap)))
-                    .child(Version),
-            )
+            .child(ScrollView::new().child(list))
             .maybe_child(sheet)
     }
 }
@@ -654,85 +641,4 @@ impl Component for SavedLogs {
             .collect();
         ListCard(rows)
     }
-}
-
-/// How much room the version takes.
-const VERSION_HEIGHT: f32 = 44.0;
-
-/// How many quick presses on the version switch developer mode on.
-const DEVELOPER_PRESSES: u32 = 7;
-
-/// From how many presses left on the version says so, so that a stray press or
-/// two changes nothing on the page.
-const PRESSES_LEFT_SHOWN: u32 = 3;
-
-/// How long after the last press the count starts over.
-const PRESS_PAUSE: Duration = Duration::from_millis(1500);
-
-/// The app's version, faint, after all the settings. Pressing it repeatedly
-/// switches developer mode on.
-#[derive(PartialEq)]
-struct Version;
-
-impl Component for Version {
-    fn render(&self) -> impl IntoElement {
-        let radio = use_radio(DataChannel::SettingsUpdate);
-        let settings = radio.slice_mut(DataChannel::SettingsUpdate, |s| &mut s.settings);
-        let mut presses = use_state(|| 0_u32);
-
-        let version = concat!("Tasku Peatus ", env!("CARGO_PKG_VERSION"));
-        let developer_mode = settings.read().developer_mode;
-        let left = DEVELOPER_PRESSES.saturating_sub(*presses.read());
-        let text = if developer_mode {
-            format!("{version} · {}", tr!("developer-mode"))
-        } else if left <= PRESSES_LEFT_SHOWN {
-            tr!("taps-left", count: left)
-        } else {
-            version.to_string()
-        };
-
-        rect()
-            .width(Size::Fill)
-            .height(Size::px(VERSION_HEIGHT))
-            .center()
-            .on_press(move |_| {
-                if settings.peek().developer_mode {
-                    return;
-                }
-                let count = *presses.peek() + 1;
-                if count >= DEVELOPER_PRESSES {
-                    presses.set(0);
-                    log::info!("Developer mode switched on");
-                    change_settings(&settings, |s| s.developer_mode = true);
-                    return;
-                }
-                presses.set(count);
-                spawn(async move {
-                    smol::Timer::after(PRESS_PAUSE).await;
-                    if *presses.peek() == count {
-                        presses.set(0);
-                    }
-                });
-            })
-            .child(
-                label()
-                    .font_size(13.0)
-                    .color(Color::WHITE.with_a(170))
-                    .text(text),
-            )
-    }
-}
-
-/// The name above a card of related settings.
-fn section_title(name: String) -> Element {
-    rect()
-        .padding((4.0, 6.0, 0.0, 6.0))
-        .child(
-            label()
-                .font_size(14.0)
-                .font_weight(FontWeight::MEDIUM)
-                .color(Color::WHITE)
-                .text(name),
-        )
-        .into_element()
 }

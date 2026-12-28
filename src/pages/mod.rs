@@ -1,3 +1,5 @@
+mod about;
+pub use about::*;
 mod custom_location;
 pub use custom_location::*;
 mod favourites;
