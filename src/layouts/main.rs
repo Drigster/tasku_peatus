@@ -10,7 +10,7 @@ use freya::{
 
 use crate::{
     app::Route,
-    components::{OfflinePrompt, RebuildPrompt, UpdatePrompt, prompt_button},
+    components::{OfflinePrompt, RebuildPrompt, prompt_button, update_prompt},
     hooks::{close_on_back, use_back_handler},
     launch_config::DataChannel,
     pages::{DISRUPTION_COLOR, SHOWN_BYTES},
@@ -173,7 +173,7 @@ impl Component for AppLayout {
                     .width(Size::Fill)
                     .layer(Layer::Relative(FLOATING_LAYER))
                     .child(RebuildPrompt)
-                    .child(UpdatePrompt)
+                    .map(update_prompt(), |el, prompt| el.child(prompt))
                     .child(OfflinePrompt),
             )
             .child(copy_warning_popup(on_logs, copy_warning))

@@ -21,18 +21,34 @@ which handle permissions, location updates and system bar sizes.
 ## Usage
 
 ```sh
-android/build.sh            # debug APK, or --release
+android/build.sh            # debug APK; --release for release packaging, --no-self-update without updates
 android/deploy.sh --run     # install, launch and follow the logs, Ctrl+C to stop
 android/deploy.sh --remove  # uninstall from the device
 ```
 
 `build.sh` copies the APK to `target/android/tasku_peatus.apk`, replacing the previous
-build of either variant. `deploy.sh` installs it over the existing install; with `--run`
+build of any variant. `deploy.sh` installs it over the existing install; with `--run`
 it restarts the app and follows its logs. Rust logs use the `tasku_peatus` tag and Kotlin
 crashes appear under `AndroidRuntime`. Ctrl+C stops following the logs, not the app.
 
 Installing can take about 30 seconds while the phone verifies the APK. Turning off
 **Verify apps over USB** in the developer options makes it much faster.
+
+## Flavors
+
+The app comes in two product flavors, which differ only in whether it updates itself:
+
+| Flavor | Updates | Built by |
+|---|---|---|
+| `github` (default) | Checks GitHub for a newer release and installs it after a tap. Declares `REQUEST_INSTALL_PACKAGES`. | `build.sh` |
+| `noSelfUpdate` | None. The Rust library is built without the `self-update` feature, and the permission isn't declared. | `build.sh --no-self-update` |
+
+Each variant builds the Rust library with cargo-ndk into its own folder under
+`app/build/rustJniLibs/`, with the flavor's cargo arguments from `rustFlavors` in
+[`app/build.gradle.kts`](app/build.gradle.kts).
+
+The first update installed from the app asks to allow installs from Tasku Peatus. Android
+only installs it over the existing app if both are signed with the same key.
 
 ## Release builds
 

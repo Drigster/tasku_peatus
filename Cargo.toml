@@ -4,9 +4,13 @@ version = "0.9.0"
 edition = "2024"
 
 [features]
+default = ["self-update"]
 devtools = ["freya/devtools"]
 geoclue = ["zbus"]
 scaled = []
+# Checks GitHub for newer releases and, on Android, installs them. Leave it out
+# for a build that doesn't update itself.
+self-update = []
 
 [dependencies]
 blocking = "1.7.0"

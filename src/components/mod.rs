@@ -18,7 +18,20 @@ mod search_result;
 pub use search_result::*;
 mod rebuild_prompt;
 pub use rebuild_prompt::*;
+#[cfg(feature = "self-update")]
 mod update_prompt;
-pub use update_prompt::*;
+
+/// The prompt that offers a newer version, in builds that check for one.
+pub fn update_prompt() -> Option<freya::prelude::Element> {
+    #[cfg(feature = "self-update")]
+    {
+        use freya::prelude::IntoElement;
+        Some(update_prompt::UpdatePrompt.into_element())
+    }
+    #[cfg(not(feature = "self-update"))]
+    {
+        None
+    }
+}
 mod offline_prompt;
 pub use offline_prompt::*;

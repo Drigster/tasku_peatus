@@ -302,15 +302,20 @@ fn groups(settings: &SettingsSlice) -> Vec<Group> {
         ),
         Group {
             timetables: true,
+            // Also holds the timetables, so it stays in builds that don't
+            // check for app updates.
             ..Group::new(
                 tr!("updates"),
-                vec![Setting::switch(
-                    settings,
-                    "check-updates",
-                    (lucide::download(), tr!("check-updates")),
-                    |s| s.check_updates,
-                    |s, on| s.check_updates = on,
-                )],
+                vec![
+                    #[cfg(feature = "self-update")]
+                    Setting::switch(
+                        settings,
+                        "check-updates",
+                        (lucide::download(), tr!("check-updates")),
+                        |s| s.check_updates,
+                        |s, on| s.check_updates = on,
+                    ),
+                ],
             )
         },
     ];

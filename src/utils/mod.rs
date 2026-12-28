@@ -11,6 +11,7 @@ pub mod search;
 pub mod settings;
 pub mod text_utils;
 pub mod transit;
+#[cfg(feature = "self-update")]
 pub mod update;
 
 /// Opens a web page in the browser.
