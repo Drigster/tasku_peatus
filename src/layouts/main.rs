@@ -174,7 +174,8 @@ impl Component for AppLayout {
                     .layer(Layer::Relative(FLOATING_LAYER))
                     .child(RebuildPrompt)
                     .map(update_prompt(), |el, prompt| el.child(prompt))
-                    .child(OfflinePrompt),
+                    // Only on the pages with the bottom bar.
+                    .maybe_child((!on_subpage).then_some(OfflinePrompt)),
             )
             .child(copy_warning_popup(on_logs, copy_warning))
             .child(
