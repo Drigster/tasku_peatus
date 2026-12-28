@@ -7,13 +7,14 @@ use std::{
 
 use serde::Deserialize;
 
+use crate::utils::http;
+
 const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/Drigster/tasku_peatus/releases/latest";
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long downloading an APK may take in all. Generous, as it is tens of
 /// megabytes and the phone may be on a slow connection.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const USER_AGENT: &str = concat!("tasku_peatus/", env!("CARGO_PKG_VERSION"));
 /// Where downloaded APKs are kept, inside the app's cache directory.
 const DOWNLOAD_DIR: &str = "updates";
 
@@ -52,11 +53,10 @@ struct Asset {
 /// Asks GitHub for the latest release. Returns it only when it is newer than
 /// this build.
 pub fn latest_release() -> Result<Option<Release>, String> {
-    let body = ureq::get(LATEST_RELEASE_URL)
+    let body = http::get(LATEST_RELEASE_URL)
         .config()
         .timeout_global(Some(TIMEOUT))
         .build()
-        .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| e.to_string())?
@@ -93,13 +93,12 @@ pub fn download_apk(
     let path = dir.join(format!("tasku_peatus-{version}.apk"));
     let partial = path.with_extension("apk.part");
 
-    let mut response = ureq::get(&apk.url)
+    let mut response = http::get(&apk.url)
         .config()
         .timeout_connect(Some(TIMEOUT))
         .timeout_recv_response(Some(TIMEOUT))
         .timeout_recv_body(Some(DOWNLOAD_TIMEOUT))
         .build()
-        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| e.to_string())?;
     let mut reader = response.body_mut().with_config().limit(apk.size).reader();

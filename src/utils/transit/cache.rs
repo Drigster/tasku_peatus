@@ -20,7 +20,10 @@ use std::{
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, ErrorCode};
 
-use crate::utils::transit::db::{self, Feed};
+use crate::utils::{
+    http,
+    transit::db::{self, Feed},
+};
 
 /// How long the server gets to say whether it has a newer copy. After that the
 /// saved copy is used.
@@ -76,7 +79,7 @@ fn last_modified<B>(response: &ureq::http::Response<B>) -> Option<DateTime<Utc>>
 
 /// Asks the server for `url`'s `Last-Modified` time.
 pub fn server_version(url: &str) -> ServerVersion {
-    let response = ureq::head(url)
+    let response = http::head(url)
         .config()
         .timeout_global(Some(CHECK_TIMEOUT))
         .build()
@@ -123,7 +126,7 @@ pub fn open_db(path: &Path) -> Result<Connection, LoadError> {
 /// to survive. Also gives the `Last-Modified` time of the copy downloaded,
 /// which can differ from what [`server_version`] just said.
 fn download(url: &str, header: &str) -> Result<(String, Option<DateTime<Utc>>), LoadError> {
-    let mut response = ureq::get(url)
+    let mut response = http::get(url)
         .config()
         .timeout_connect(Some(STALL_TIMEOUT))
         .timeout_recv_response(Some(STALL_TIMEOUT))

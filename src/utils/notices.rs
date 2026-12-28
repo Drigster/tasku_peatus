@@ -27,6 +27,8 @@ use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::utils::http;
+
 use crate::utils::transit::{
     db::{self, NoticeEntry, NoticeFeed},
     parsers::routes::RouteType,
@@ -277,14 +279,10 @@ fn to_notices(stored: Vec<db::StoredNotice>, now: DateTime<Utc>) -> Vec<Notice> 
 }
 
 fn get(url: &str) -> Result<String, String> {
-    ureq::get(url)
+    http::get(url)
         .config()
         .timeout_global(Some(TIMEOUT))
         .build()
-        .header(
-            "User-Agent",
-            concat!("tasku_peatus/", env!("CARGO_PKG_VERSION")),
-        )
         .call()
         .map_err(|e| format!("{url}: {e}"))?
         .body_mut()

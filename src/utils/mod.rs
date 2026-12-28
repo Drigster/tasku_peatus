@@ -1,6 +1,7 @@
 pub mod favourites;
 #[cfg(feature = "geoclue")]
 pub mod geoclue;
+pub mod http;
 #[cfg(target_os = "android")]
 pub mod jni_utils;
 pub mod language;
