@@ -14,12 +14,15 @@ blocking = "1.7.0"
 chrono = "0.4.45"
 dirs = "7.0.0"
 env_logger = "0.11.11"
-freya = { git = "https://github.com/marc2332/freya.git", branch = "main", features = [
+# iOS support comes from the draft upstream PR https://github.com/freya-rs/freya/pull/2380.
+# Its branch already contains the main revision this project was using; switch both
+# back to https://github.com/marc2332/freya.git (branch "main") once it is merged.
+freya = { git = "https://github.com/Wilovy09/freya.fork.git", branch = "feat/ios", features = [
   "radio",
   "router",
   "icons-lucide",
 ] }
-freya-winit = { git = "https://github.com/marc2332/freya.git", branch = "main" }
+freya-winit = { git = "https://github.com/Wilovy09/freya.fork.git", branch = "feat/ios" }
 futures-channel = "0.3.34"
 geo = "0.33.1"
 geo-types = "0.7.20"
