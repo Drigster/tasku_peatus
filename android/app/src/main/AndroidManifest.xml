@@ -35,6 +35,12 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- The package installer reports here on updates the app installs itself.
+             The permission to install them is only in the github flavor's manifest. -->
+        <receiver
+            android:name=".UpdateInstallReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

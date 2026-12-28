@@ -116,6 +116,7 @@ id per line. What is chosen on the settings page is kept in `settings.json` next
 | `geoclue` | Location from GeoClue 1 instead of the fixed position |
 | `scaled` | Fixed 2.375 scale factor, for phone displays without proper scaling |
 | `devtools` | Freya's developer tools |
+| `self-update` | On by default. Checks GitHub for a newer release at startup; on Android, downloads and installs it. Build with `--no-default-features` to leave it out |
 
 ## Layout
 

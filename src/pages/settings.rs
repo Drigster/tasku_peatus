@@ -16,6 +16,7 @@ use crate::{
     utils::{
         language::tr,
         log_file::{self, Session},
+        permissions::{Permission, Status},
         settings::{
             self, FixedPlace, Language, LiveTimes, NearbyDistance, ShownTransport, StartPage,
         },
@@ -227,6 +228,8 @@ struct Group {
     settings: Vec<Setting>,
     /// Whether the [`TimetableRow`] follows them.
     timetables: bool,
+    /// Whether a row for each of [`Permission::all`] follows them.
+    permissions: bool,
 }
 
 impl Group {
@@ -235,6 +238,7 @@ impl Group {
             title,
             settings,
             timetables: false,
+            permissions: false,
         }
     }
 }
@@ -302,16 +306,25 @@ fn groups(settings: &SettingsSlice) -> Vec<Group> {
         ),
         Group {
             timetables: true,
+            // Also holds the timetables, so it stays in builds that don't
+            // check for app updates.
             ..Group::new(
                 tr!("updates"),
-                vec![Setting::switch(
-                    settings,
-                    "check-updates",
-                    (lucide::download(), tr!("check-updates")),
-                    |s| s.check_updates,
-                    |s, on| s.check_updates = on,
-                )],
+                vec![
+                    #[cfg(feature = "self-update")]
+                    Setting::switch(
+                        settings,
+                        "check-updates",
+                        (lucide::download(), tr!("check-updates")),
+                        |s| s.check_updates,
+                        |s, on| s.check_updates = on,
+                    ),
+                ],
             )
+        },
+        Group {
+            permissions: true,
+            ..Group::new(tr!("permissions"), Vec::new())
         },
     ];
     if settings.read().developer_mode {
@@ -382,6 +395,17 @@ impl Component for Settings {
                 .collect();
             if group.timetables {
                 rows.push(TimetableRow.into_element());
+            }
+            if group.permissions {
+                rows.extend(
+                    Permission::all()
+                        .into_iter()
+                        .map(|permission| PermissionRow(permission).into_element()),
+                );
+            }
+            // Outside Android there are no permissions to list.
+            if rows.is_empty() {
+                continue;
             }
             list = list.child(section_title(group.title)).child(ListCard(rows));
         }
@@ -464,6 +488,47 @@ fn options_sheet(setting: &Setting, mut open: State<bool>) -> BottomSheet {
         ListCard(options),
         move |_| open.set(false),
     )
+}
+
+/// Whether a permission is allowed. Pressing it opens the screen in Android's
+/// settings where the user changes it. Read again whenever the app comes back
+/// to the front, as after changing it there.
+#[derive(PartialEq)]
+struct PermissionRow(Permission);
+
+impl Component for PermissionRow {
+    fn render(&self) -> impl IntoElement {
+        let permission = self.0;
+        let focused = use_hook(|| Platform::get().current_window().is_app_focused);
+        let mut status = use_state(move || permission.status());
+        use_side_effect(move || {
+            if *focused.read() {
+                status.set_if_modified(permission.status());
+            }
+        });
+
+        let (icon, name) = match permission {
+            Permission::Location => (lucide::map_pin(), tr!("location")),
+            #[cfg(feature = "self-update")]
+            Permission::InstallUpdates => (lucide::package(), tr!("install-updates")),
+        };
+        let value = (*status.read()).map(|status| {
+            match status {
+                Status::Precise => tr!("precise"),
+                Status::Approximate => tr!("approximate"),
+                Status::Allowed => tr!("allowed"),
+                Status::NotAllowed => tr!("not-allowed"),
+            }
+            .into()
+        });
+        list_row(
+            Some(icon),
+            name,
+            value,
+            Some(lucide::chevron_right()),
+            move || permission.open_settings(),
+        )
+    }
 }
 
 /// When the timetables were last downloaded. Pressing it downloads them again,

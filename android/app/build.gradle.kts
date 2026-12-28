@@ -28,6 +28,13 @@ val cargoVersionCode: Int = run {
     major * 10000 + minor * 100 + patch
 }
 
+// The cargo arguments each product flavor builds the Rust library with.
+val rustFlavors = mapOf(
+    "github" to emptyList(),
+    // Without the self-update feature: no update checks.
+    "noSelfUpdate" to listOf("--no-default-features"),
+)
+
 android {
     namespace = "dev.drigster.taskupeatus"
     compileSdk {
@@ -65,6 +72,20 @@ android {
             )
         }
     }
+    // Where the app comes from decides whether it updates itself. See
+    // rustFlavors above for what each one builds.
+    flavorDimensions += "distribution"
+    productFlavors {
+        // Downloaded from GitHub releases: checks for and installs updates.
+        create("github") {
+            dimension = "distribution"
+            isDefault = true
+        }
+        // Neither checks for nor installs updates.
+        create("noSelfUpdate") {
+            dimension = "distribution"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -74,20 +95,41 @@ android {
     }
 }
 
-tasks.register<Exec>("buildRustLibrary") {
-    workingDir("../..")
-    val androidHome = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: ""
-    environment("ANDROID_HOME", androidHome)
-    environment("ANDROID_JAR", "$androidHome/platforms/android-36/android.jar")
-    commandLine("cargo", "ndk",
-        "-o", "android/app/src/main/jniLibs/",
-        "-t", "arm64-v8a",
-        "--platform", "31",
-        "build", "--lib", "--release")
+/** Builds the Rust library with cargo-ndk into [outputDir]. */
+abstract class CargoNdkTask : Exec() {
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
 }
 
-tasks.named("preBuild") {
-    dependsOn("buildRustLibrary")
+// Every variant builds the Rust library with its flavor's cargo arguments, as
+// a generated source of its native libraries, so its build runs the task first.
+androidComponents {
+    onVariants { variant ->
+        val flavor = variant.flavorName ?: error("Variant ${variant.name} has no flavor")
+        val cargoArgs = rustFlavors[flavor] ?: error("No cargo arguments for flavor $flavor")
+        val task = tasks.register<CargoNdkTask>(
+            "buildRustLibrary" + variant.name.replaceFirstChar(Char::uppercase)
+        ) {
+            workingDir("../..")
+            // Cargo tracks changes to the Rust code itself, so always ask it.
+            outputs.upToDateWhen { false }
+            val androidHome = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: ""
+            environment("ANDROID_HOME", androidHome)
+            environment("ANDROID_JAR", "$androidHome/platforms/android-36/android.jar")
+            executable("cargo")
+            // The output directory is only known once the variant wires it.
+            argumentProviders.add(CommandLineArgumentProvider {
+                listOf(
+                    "ndk",
+                    "-o", outputDir.get().asFile.path,
+                    "-t", "arm64-v8a",
+                    "--platform", "31",
+                    "build", "--lib", "--release",
+                ) + cargoArgs
+            })
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(task, CargoNdkTask::outputDir)
+    }
 }
 
 dependencies {

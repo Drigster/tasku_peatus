@@ -349,3 +349,181 @@ pub extern "system" fn Java_dev_drigster_taskupeatus_RustLocationHelper_onLocati
         callback(enabled);
     }
 }
+
+/// What happens to an update install handed to Android. A successful one
+/// replaces the app, so it has no event.
+#[cfg(feature = "self-update")]
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstallEvent {
+    /// The user confirmed, and Android is installing it.
+    Installing,
+    /// The user closed Android's install prompt.
+    Cancelled,
+    /// Android refused the APK, with its reason.
+    Failed(String),
+}
+
+/// Where the install callbacks below send events. Replaced by every call to
+/// [`install_events`].
+#[cfg(feature = "self-update")]
+static INSTALL_EVENTS: Mutex<Option<futures_channel::mpsc::UnboundedSender<InstallEvent>>> =
+    Mutex::new(None);
+
+/// Events of the installs handed to Android from now on. Only the latest
+/// receiver gets them.
+#[cfg(feature = "self-update")]
+pub fn install_events() -> futures_channel::mpsc::UnboundedReceiver<InstallEvent> {
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    if let Ok(mut events) = INSTALL_EVENTS.lock() {
+        *events = Some(tx);
+    }
+    rx
+}
+
+/// Hands the APK at `path` to Android's package installer. Android then asks
+/// the user to confirm, and first to allow installs from this app if they
+/// haven't yet.
+#[cfg(feature = "self-update")]
+pub fn install_apk(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let path = path.to_str().ok_or("the APK's path isn't valid UTF-8")?;
+    with_android_env(|env, context| {
+        let class = load_app_class(env, context, "dev.drigster.taskupeatus.AppUpdateHelper")?;
+        let path = env.new_string(path)?;
+        env.call_static_method(
+            &class,
+            jni_str!("installApk"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
+            &[JValue::Object(context), JValue::Object(&path)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Android's `PackageInstaller.STATUS_FAILURE_ABORTED`: the user cancelled.
+#[cfg(feature = "self-update")]
+const STATUS_FAILURE_ABORTED: i32 = 3;
+
+#[cfg(feature = "self-update")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_drigster_taskupeatus_AppUpdateHelper_onInstallStatus<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    status: i32,
+    message: JString<'local>,
+) {
+    let message = match env
+        .with_env(|env| -> jni::errors::Result<String> {
+            if message.is_null() {
+                Ok(String::new())
+            } else {
+                message.try_to_string(env)
+            }
+        })
+        .into_outcome()
+    {
+        jni::Outcome::Ok(message) => message,
+        _ => String::new(),
+    };
+    let result = if status == STATUS_FAILURE_ABORTED {
+        log::info!("The update install was cancelled");
+        InstallEvent::Cancelled
+    } else {
+        log::warn!("The update install failed with status {status}: {message}");
+        InstallEvent::Failed(message)
+    };
+    send_install_event(result);
+}
+
+/// The share of a session's progress Android gives to the app writing the APK.
+/// The rest is the install itself, which only starts once the user confirms.
+#[cfg(feature = "self-update")]
+const WRITING_SHARE: f32 = 0.8;
+
+#[cfg(feature = "self-update")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_drigster_taskupeatus_AppUpdateHelper_onInstallSessionEvent(
+    _env: EnvUnowned,
+    _class: JClass,
+    active: bool,
+    progress: f32,
+) {
+    log::debug!("Update install session: active {active}, progress {progress:.3}");
+    if progress > WRITING_SHARE + 0.001 {
+        send_install_event(InstallEvent::Installing);
+    }
+}
+
+#[cfg(feature = "self-update")]
+fn send_install_event(event: InstallEvent) {
+    if let Ok(events) = INSTALL_EVENTS.lock()
+        && let Some(events) = events.as_ref()
+    {
+        let _ = events.unbounded_send(event);
+    }
+}
+
+/// Whether the user has allowed the app to install updates.
+#[cfg(feature = "self-update")]
+pub fn can_install_updates() -> Result<bool, Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(env, context, "dev.drigster.taskupeatus.AppUpdateHelper")?;
+        env.call_static_method(
+            &class,
+            jni_str!("canInstallUpdates"),
+            jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(context)],
+        )?
+        .z()
+    })
+}
+
+/// Opens Android's screen where the user allows the app to install updates.
+#[cfg(feature = "self-update")]
+pub fn open_install_permission_settings() -> Result<(), Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(env, context, "dev.drigster.taskupeatus.AppUpdateHelper")?;
+        env.call_static_method(
+            &class,
+            jni_str!("openInstallPermissionSettings"),
+            jni_sig!("(Landroid/content/Context;)V"),
+            &[JValue::Object(context)],
+        )?;
+        Ok(())
+    })
+}
+
+/// 2 if precise location is allowed, 1 if only approximate, 0 if neither.
+pub fn location_permission() -> Result<i32, Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(
+            env,
+            context,
+            "dev.drigster.taskupeatus.RustPermissionHelper",
+        )?;
+        env.call_static_method(
+            &class,
+            jni_str!("locationPermission"),
+            jni_sig!("(Landroid/content/Context;)I"),
+            &[JValue::Object(context)],
+        )?
+        .i()
+    })
+}
+
+/// Opens the app's page in Android's settings, which lists its permissions.
+pub fn open_app_settings() -> Result<(), Box<dyn std::error::Error>> {
+    with_android_env(|env, context| {
+        let class = load_app_class(
+            env,
+            context,
+            "dev.drigster.taskupeatus.RustPermissionHelper",
+        )?;
+        env.call_static_method(
+            &class,
+            jni_str!("openAppSettings"),
+            jni_sig!("(Landroid/content/Context;)V"),
+            &[JValue::Object(context)],
+        )?;
+        Ok(())
+    })
+}

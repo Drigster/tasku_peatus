@@ -84,6 +84,14 @@ download-again-details = Salvestatud sõiduplaane ei saa selle rakenduse versioo
 update-available = Uuendus on saadaval
 update-details = Ilmunud on versioon { $new }, sinul on { $current }. Laadi see alla väljalaske lehelt.
 view-release = Ava leht
+update-details-install = Ilmunud on versioon { $new }, sinul on { $current }.
+update = Uuenda
+update-downloading = Laadin alla versiooni { $new }… { $percent }%
+update-confirm = Versiooni { $new } saamiseks kinnita paigaldus Androidi aknas.
+update-installing = Paigaldan versiooni { $new }… Rakendus suletakse, kui see on valmis, nii et ava see siis uuesti.
+install = Paigalda
+update-download-failed = Uuendust ei õnnestunud alla laadida. Kontrolli ühendust ja proovi uuesti.
+update-install-failed = Android ei saanud uuendust paigaldada.
 log-copied = Logi kopeeritud
 log-copied-details = See sisaldab sinu asukohta ja lähedal olevaid peatusi, nii et mõtle, kellega seda jagad.
 ok = OK
@@ -119,6 +127,13 @@ download-failed = Ei õnnestunud
 
 developer = Arendaja valikud
 developer-mode = Arendajarežiim
+permissions = Õigused
+location = Asukoht
+precise = Täpne
+approximate = Ligikaudne
+install-updates = Uuenduste paigaldamine
+allowed = Lubatud
+not-allowed = Keelatud
 taps-left = { $count ->
     [one] Arendajarežiimini veel { $count } puudutus
    *[other] Arendajarežiimini veel { $count } puudutust

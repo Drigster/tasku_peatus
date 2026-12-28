@@ -98,6 +98,14 @@ download-again-details = The saved timetables can't be updated to this version o
 update-available = Update available
 update-details = Version { $new } is out, and you have { $current }. Download it from the release page.
 view-release = View release
+update-details-install = Version { $new } is out, and you have { $current }.
+update = Update
+update-downloading = Downloading version { $new }… { $percent }%
+update-confirm = Confirm the install in Android's prompt to get version { $new }.
+update-installing = Installing version { $new }… The app closes when it's done, so open it again afterwards.
+install = Install
+update-download-failed = Couldn't download the update. Check the connection and try again.
+update-install-failed = Android couldn't install the update.
 log-copied = Log copied
 log-copied-details = It includes your location and nearby stops, so be careful where you share it.
 ok = OK
@@ -135,6 +143,13 @@ download-failed = Couldn't download
 
 developer = Developer options
 developer-mode = Developer mode
+permissions = Permissions
+location = Location
+precise = Precise
+approximate = Approximate
+install-updates = Install updates
+allowed = Allowed
+not-allowed = Not allowed
 taps-left = { $count ->
     [one] { $count } more tap for developer mode
    *[other] { $count } more taps for developer mode

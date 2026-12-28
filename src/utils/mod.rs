@@ -6,11 +6,13 @@ pub mod jni_utils;
 pub mod language;
 pub mod log_file;
 pub mod notices;
+pub mod permissions;
 pub mod preferences;
 pub mod search;
 pub mod settings;
 pub mod text_utils;
 pub mod transit;
+#[cfg(feature = "self-update")]
 pub mod update;
 
 /// Opens a web page in the browser.

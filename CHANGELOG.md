@@ -4,6 +4,22 @@ All notable changes to Tasku Peatus. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Updating from the app:** on Android, the update prompt's Update button downloads the new
+  version, showing how far it has got, and Android then asks to install it. The first time,
+  Android asks to allow installs from Tasku Peatus. The prompt says when the install has
+  started, and that the app closes once it's done. Elsewhere the button still opens the
+  release page.
+- **Permissions in the settings:** on Android, whether the app may use the location, precisely
+  or only roughly, and install updates. Tapping one opens the place in Android's settings
+  where it is changed.
+- **Build without self-updating:** the `self-update` feature, on by default, can be left out
+  for a build that neither checks for nor installs updates. On Android it is the
+  `noSelfUpdate` flavor.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added
