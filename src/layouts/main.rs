@@ -166,16 +166,20 @@ impl Component for AppLayout {
                         move || copy_log(shown_log.peek().clone(), copied, copy_warning),
                     )),
             )
-            // Over the page, above the bottom bar, one above the other.
+            // Over the page, above the bottom bar, one above the other. Only
+            // the pages with the bottom bar show them. Elsewhere they are
+            // hidden rather than removed, so they keep what they were doing,
+            // such as a download, and come back as they were.
             .child(
                 rect()
                     .position(Position::new_absolute().bottom(BOTTOM_BAR_HEIGHT).left(0.0))
                     .width(Size::Fill)
                     .layer(Layer::Relative(FLOATING_LAYER))
+                    .opacity(if on_subpage { 0.0 } else { 1.0 })
+                    .interactive(!on_subpage)
                     .child(RebuildPrompt)
                     .map(update_prompt(), |el, prompt| el.child(prompt))
-                    // Only on the pages with the bottom bar.
-                    .maybe_child((!on_subpage).then_some(OfflinePrompt)),
+                    .child(OfflinePrompt),
             )
             .child(copy_warning_popup(on_logs, copy_warning))
             .child(
