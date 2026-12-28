@@ -25,7 +25,6 @@ futures-channel = "0.3.34"
 geo = "0.33.1"
 geo-types = "0.7.20"
 log = "0.4.35"
-ndk-context = "0.1.1"
 regex = "1.13.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -41,6 +40,7 @@ winit = { version = "0.30.13", features = [
   "rwh_06",
 ] }
 jni = "0.22.4"
+ndk-context = "0.1.1"
 
 [dev-dependencies]
 fluent = "0.17.0"
