@@ -24,6 +24,13 @@ All notable changes to Tasku Peatus. The format follows
   for a build that neither checks for nor installs updates. On Android it is the
   `noSelfUpdate` flavor.
 
+### Changed
+
+- **Requests say who sends them:** every request to transport.tallinn.ee and GitHub names the
+  app, its version and this repository, as in
+  `TaskuPeatus/0.10.0 (+https://github.com/Drigster/tasku_peatus)`. The timetable and departure
+  requests used to send only the name of the HTTP library.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

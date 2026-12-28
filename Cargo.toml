@@ -2,6 +2,7 @@
 name = "tasku_peatus"
 version = "0.9.0"
 edition = "2024"
+repository = "https://github.com/Drigster/tasku_peatus"
 
 [features]
 default = ["self-update"]
