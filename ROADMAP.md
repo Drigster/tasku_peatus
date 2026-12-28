@@ -9,6 +9,9 @@ dates. What is already done is in the [changelog](CHANGELOG.md).
 - [ ] **More tab:** what's new in each version, and a way to report a problem
 - [ ] **About page:** the version, where the data comes from, the source code and licences
 - [ ] The app's name, version and a link to this repository in every request it sends
+- [ ] **Signed with a release key** instead of the build machine's debug key. The APK carries
+  a lineage that lets the installed debug-signed app update to it, so nobody has to
+  reinstall.
 
 To decide:
 
@@ -21,6 +24,7 @@ To decide:
 - [ ] **Trains**
 - [ ] County buses and trains as separate choices in the transport setting
 - [ ] **Symbols for night and express lines** next to the line number
+- [ ] Still signed with the key lineage
 
 County buses have no live departures, so their times are shown plainly, without the
 underline that marks a time the live feed hasn't confirmed. The same goes for trains, unless
@@ -35,6 +39,7 @@ To find out:
 - [ ] **Interactive tutorial** with example stops and departures. It also explains why the app
   needs the location, and where the data comes from.
 - [ ] After an update, only the steps for the new features
+- [ ] Still signed with the key lineage, for the last time
 
 To decide:
 
@@ -43,6 +48,8 @@ To decide:
 ## 1.0.0: first full release
 
 - [ ] A licence for the source code
+- [ ] Signed with the release key only, without the lineage. Anyone still on a version signed
+  with the debug key (0.9.x or older) has to reinstall the app to get 1.0.0.
 
 ## Not planned for a release yet
 
