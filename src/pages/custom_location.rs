@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use freya::{
     clipboard::Clipboard, icons::lucide, prelude::*, radio::use_radio, router::RouterContext,
 };
@@ -54,7 +56,10 @@ impl Component for CustomLocation {
 
         let (background, color) = {
             let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
+            (
+                theme.color(ColorRole::Primary),
+                theme.color(ColorRole::TextPrimary),
+            )
         };
         rect()
             .expanded()
@@ -162,15 +167,22 @@ fn field(
 /// have no menu to paste from on a phone. Beside the field, not in it, where
 /// pressing it would open the keyboard.
 fn paste_button(on_paste: impl Fn(String) + 'static, background: Color, color: Color) -> Element {
+    let on_paste = Rc::new(on_paste);
     rect()
         .width(Size::px(48.0))
         .height(Size::px(48.0))
         .center()
         .corner_radius(6.0)
         .background(background)
-        .on_press(move |_| match Clipboard::get() {
-            Ok(text) => on_paste(text.trim().to_string()),
-            Err(e) => log::warn!("Could not paste: {e:?}"),
+        .on_press(move |_| {
+            let read = Clipboard::get_text();
+            let on_paste = on_paste.clone();
+            spawn(async move {
+                match read.await {
+                    Ok(text) => on_paste(text.trim().to_string()),
+                    Err(e) => log::warn!("Could not paste: {e}"),
+                }
+            });
         })
         .child(
             SvgViewer::new(lucide::clipboard_paste())

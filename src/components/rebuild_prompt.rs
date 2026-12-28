@@ -18,7 +18,7 @@ impl Component for RebuildPrompt {
         let radio = use_radio(DataChannel::StateUpdate);
         let theme = use_theme();
         let request = radio.read().timetable_rebuild.clone();
-        let secondary = theme.read().colors.secondary;
+        let secondary = theme.read().color(ColorRole::Secondary);
 
         rect().width(Size::Fill).map(request, |el, request| {
             let (title, text) = if request.can_wait {

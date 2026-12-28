@@ -18,7 +18,7 @@ impl Component for UpdatePrompt {
         let theme = use_theme();
         let mut release = use_state::<Option<Release>>(|| None);
         let dismissed = use_state(|| false);
-        let secondary = theme.read().colors.secondary;
+        let secondary = theme.read().color(ColorRole::Secondary);
 
         let radio = use_radio(DataChannel::SettingsUpdate);
         use_hook(move || {

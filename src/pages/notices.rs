@@ -245,7 +245,10 @@ impl Component for NoticeCard {
 
         let (primary, text_primary) = {
             let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
+            (
+                theme.color(ColorRole::Primary),
+                theme.color(ColorRole::TextPrimary),
+            )
         };
         let notice = &self.notice;
         let expandable = !notice.body.is_empty();

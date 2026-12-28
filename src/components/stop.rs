@@ -123,7 +123,10 @@ impl Component for StopComponent {
 
         let (primary, text_primary) = {
             let theme = theme.read();
-            (theme.colors.primary, theme.colors.text_primary)
+            (
+                theme.color(ColorRole::Primary),
+                theme.color(ColorRole::TextPrimary),
+            )
         };
 
         let stop_name = self.stop.name.clone();
@@ -246,7 +249,7 @@ impl Component for StopDepartures {
             &s.transit_data.depot_destinations
         });
         let filter = radio.slice(DataChannel::SettingsUpdate, |s| &s.settings.nearby);
-        let primary = theme.read().colors.primary;
+        let primary = theme.read().color(ColorRole::Primary);
 
         // A stop whose timetable is still loading shows its live rows alone.
         // So does one whose timetable is for the day before: just after

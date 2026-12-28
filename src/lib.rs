@@ -1,5 +1,5 @@
 #[cfg(target_os = "android")]
-use winit::platform::android::activity::AndroidApp;
+use freya::winit::platform::android::activity::AndroidApp;
 
 mod app;
 #[cfg(test)]
@@ -20,8 +20,7 @@ fn android_main(droid_app: AndroidApp) {
     use crate::launch_config::build_launch_config;
     use freya::android::AndroidPlugin;
     use freya::prelude::launch;
-    use freya_winit::renderer::NativeEvent;
-    use winit::{event_loop::EventLoop, platform::android::EventLoopBuilderExtAndroid};
+    use freya::winit::{event_loop::EventLoop, platform::android::EventLoopBuilderExtAndroid};
 
     // Logcat as before; the app's log file and logs page get info and up.
     let logcat = android_logger::AndroidLogger::new(
@@ -37,7 +36,7 @@ fn android_main(droid_app: AndroidApp) {
     crate::utils::log_file::init(Box::new(logcat), log::LevelFilter::Debug);
     log::info!("App started, version {}", env!("CARGO_PKG_VERSION"));
 
-    let event_loop = EventLoop::<NativeEvent>::with_user_event()
+    let event_loop = EventLoop::builder()
         .with_android_app(droid_app.clone())
         .build()
         .expect("Failed to build event loop");

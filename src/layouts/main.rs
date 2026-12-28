@@ -107,7 +107,10 @@ impl Component for AppLayout {
 
         let (background_color, title_color) = {
             let theme = theme.read();
-            (theme.colors.secondary, theme.colors.text_secondary)
+            (
+                theme.color(ColorRole::Secondary),
+                theme.color(ColorRole::TextSecondary),
+            )
         };
 
         rect()
@@ -275,7 +278,7 @@ fn copy_log(session: Option<PathBuf>, mut copied: State<Option<bool>>, mut warni
             match blocking::unblock(move || log_file::read_tail(session.as_deref(), SHOWN_BYTES))
                 .await
             {
-                Ok(text) => Clipboard::set(text).map_err(|e| format!("{e:?}")),
+                Ok(text) => Clipboard::set_text(text).await.map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
         match &result {
