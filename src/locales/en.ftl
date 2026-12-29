@@ -27,6 +27,16 @@ about-source = The source code is on { $source }.
 about-licences = Open source licences
 licences = Licences
 licences-intro = Tasku Peatus is built with these open source libraries. Tap a licence to read it.
+whats-new = What's new
+updated-to = Updated to { $version }
+updated-details = See what has changed in this version.
+this-version = This version
+unreleased = Unreleased
+changes-in-english = The list of changes is in English.
+added = Added
+changed = Changed
+fixed = Fixed
+removed = Removed
 custom-location = Custom location
 logs = Logs
 

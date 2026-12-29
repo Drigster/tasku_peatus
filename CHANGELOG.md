@@ -12,6 +12,8 @@ All notable changes to Tasku Peatus. The format follows
   a link to its source code, the licences of the libraries it is built with, who made it and
   its version. The version, and the seven taps on it that switch developer mode on, moved
   here from the bottom of the settings.
+- **What's new:** in the More tab, the changes in each version, from this changelog. After an
+  update, a prompt says so, with a button to open it.
 - **Updating from the app:** on Android, the update prompt's Update button downloads the new
   version, showing how far it has got, and Android then asks to install it. The first time,
   Android asks to allow installs from Tasku Peatus. The prompt says when the install has

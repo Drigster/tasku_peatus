@@ -25,6 +25,16 @@ about-source = Исходный код доступен на { $source }.
 about-licences = Лицензии открытого ПО
 licences = Лицензии
 licences-intro = Tasku Peatus создан с помощью этих библиотек с открытым исходным кодом. Нажмите на лицензию, чтобы прочитать её.
+whats-new = Что нового
+updated-to = Обновлено до версии { $version }
+updated-details = Посмотрите, что изменилось в этой версии.
+this-version = Эта версия
+unreleased = Не выпущено
+changes-in-english = Список изменений на английском языке.
+added = Добавлено
+changed = Изменено
+fixed = Исправлено
+removed = Удалено
 custom-location = Координаты
 logs = Журнал
 

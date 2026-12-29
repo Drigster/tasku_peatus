@@ -34,6 +34,9 @@ pub struct Settings {
     pub custom_location: Option<(f64, f64)>,
     /// See [`Settings::shows_stop_ids`].
     pub stop_ids: bool,
+    /// The version whose changes were last pointed out, or that was first
+    /// started. `None` until then, and in files from before 0.10.0.
+    pub seen_version: Option<String>,
 }
 
 impl Settings {
@@ -76,6 +79,7 @@ impl Default for Settings {
             fixed_place: None,
             custom_location: None,
             stop_ids: false,
+            seen_version: None,
         }
     }
 }
@@ -254,6 +258,15 @@ fn path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
 
+/// Whether an earlier start left anything behind: settings, favourites or
+/// timetables. Versions before 0.10.0 didn't note their version, so this
+/// tells an update from a first start.
+pub fn ran_before() -> bool {
+    path().exists()
+        || app_data_dir().join("favourites.txt").exists()
+        || crate::utils::transit::db::path().exists()
+}
+
 /// The settings. A missing file means the defaults; an unreadable one is
 /// logged and treated the same. Blocking.
 pub fn load() -> Settings {
@@ -323,6 +336,7 @@ mod tests {
                 fixed_place: Some(FixedPlace::Custom),
                 custom_location: Some((59.437, 24.7536)),
                 stop_ids: true,
+                seen_version: Some("0.10.0".to_string()),
             };
             save_to(&path, &settings).unwrap();
             assert_eq!(load_from(&path), settings);

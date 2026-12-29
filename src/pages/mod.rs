@@ -15,6 +15,8 @@ pub use more::*;
 pub use search::*;
 pub use settings::*;
 mod timetable;
+mod whats_new;
 pub use timetable::*;
+pub use whats_new::*;
 mod notices;
 pub use notices::*;
