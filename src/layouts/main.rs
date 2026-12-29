@@ -10,7 +10,7 @@ use freya::{
 
 use crate::{
     app::Route,
-    components::{OfflinePrompt, RebuildPrompt, prompt_button, update_prompt},
+    components::{OfflinePrompt, RebuildPrompt, WhatsNewPrompt, prompt_button, update_prompt},
     hooks::{close_on_back, use_back_handler},
     launch_config::DataChannel,
     pages::{DISRUPTION_COLOR, SHOWN_BYTES},
@@ -73,7 +73,11 @@ impl Component for AppLayout {
         let on_subpage = on_logs
             || matches!(
                 route,
-                Route::Settings | Route::About | Route::Licences | Route::CustomLocation
+                Route::Settings
+                    | Route::About
+                    | Route::Licences
+                    | Route::WhatsNew
+                    | Route::CustomLocation
             );
         let title = match route {
             Route::Timetable => tr!("timetable"),
@@ -84,6 +88,7 @@ impl Component for AppLayout {
             Route::Settings => tr!("settings"),
             Route::About => tr!("about"),
             Route::Licences => tr!("licences"),
+            Route::WhatsNew => tr!("whats-new"),
             Route::CustomLocation => tr!("custom-location"),
             Route::Logs => tr!("logs"),
         };
@@ -184,6 +189,7 @@ impl Component for AppLayout {
                     .opacity(if on_subpage { 0.0 } else { 1.0 })
                     .interactive(!on_subpage)
                     .child(RebuildPrompt)
+                    .child(WhatsNewPrompt)
                     .map(update_prompt(), |el, prompt| el.child(prompt))
                     .child(OfflinePrompt),
             )

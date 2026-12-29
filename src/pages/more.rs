@@ -22,6 +22,9 @@ impl Component for More {
             page_row(lucide::settings(), tr!("settings"), || {
                 RouterContext::get().push(Route::Settings);
             }),
+            page_row(lucide::sparkles(), tr!("whats-new"), || {
+                RouterContext::get().push(Route::WhatsNew);
+            }),
             page_row(lucide::info(), tr!("about"), || {
                 RouterContext::get().push(Route::About);
             }),

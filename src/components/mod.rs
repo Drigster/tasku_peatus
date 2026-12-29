@@ -18,6 +18,8 @@ mod search_result;
 pub use search_result::*;
 mod rebuild_prompt;
 pub use rebuild_prompt::*;
+mod whats_new_prompt;
+pub use whats_new_prompt::*;
 #[cfg(feature = "self-update")]
 mod update_prompt;
 

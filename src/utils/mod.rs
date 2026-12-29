@@ -1,3 +1,4 @@
+pub mod changelog;
 pub mod favourites;
 #[cfg(feature = "geoclue")]
 pub mod geoclue;

@@ -13,7 +13,7 @@ use crate::{
     layouts::AppLayout,
     pages::{
         About, CustomLocation, Favourites, Licences, Logs, More, Notices, Search, Settings,
-        Timetable,
+        Timetable, WhatsNew,
     },
 };
 
@@ -66,6 +66,8 @@ pub enum Route {
         About,
         #[route("/licences")]
         Licences,
+        #[route("/whats-new")]
+        WhatsNew,
         #[route("/custom-location")]
         CustomLocation,
         #[route("/logs")]

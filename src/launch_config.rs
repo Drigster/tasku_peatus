@@ -37,6 +37,33 @@ fn has_moved(previous: Option<(f64, f64)>, location: (f64, f64)) -> bool {
     }
 }
 
+/// Whether to point out what's new: after an update, until the user does
+/// something about it. A first start only notes the version. Blocking.
+fn note_version(settings: &mut crate::utils::settings::Settings) -> bool {
+    use crate::utils::changelog::{OnStart, VERSION, on_start};
+    let ran_before = crate::utils::settings::ran_before();
+    match on_start(settings.seen_version.as_deref(), VERSION, ran_before) {
+        OnStart::Nothing => false,
+        OnStart::Tell => {
+            log::info!(
+                "Updated from {} to {VERSION}",
+                settings
+                    .seen_version
+                    .as_deref()
+                    .unwrap_or("an earlier version")
+            );
+            true
+        }
+        OnStart::Note => {
+            settings.seen_version = Some(VERSION.to_string());
+            if let Err(e) = crate::utils::settings::save(settings) {
+                log::warn!("Could not save the settings: {e}");
+            }
+            false
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn build_launch_config() -> freya::prelude::LaunchConfig {
     std::sync::LazyLock::force(&APP_START);
@@ -51,9 +78,13 @@ pub fn build_launch_config() -> freya::prelude::LaunchConfig {
     radio_station
         .write_channel(DataChannel::NoUpdate)
         .favourites = favourites;
-    let settings = crate::utils::settings::load();
+    let mut settings = crate::utils::settings::load();
     crate::utils::log_file::set_detailed(settings.detailed_log());
-    radio_station.write_channel(DataChannel::NoUpdate).settings = settings;
+    let whats_new = note_version(&mut settings);
+    let mut data = radio_station.write_channel(DataChannel::NoUpdate);
+    data.settings = settings;
+    data.whats_new = whats_new;
+    drop(data);
 
     LaunchConfig::new()
         .with_task(move |_| async move {
@@ -173,6 +204,9 @@ pub struct Data {
     /// The earlier session whose log the logs page shows, or `None` for this
     /// session's.
     pub shown_log: Option<std::path::PathBuf>,
+
+    /// Set after an update, until the user opens what's new or chooses later.
+    pub whats_new: bool,
 
     /// The notices last loaded, for the unread count on the Notices tab.
     /// `None` until they first load.

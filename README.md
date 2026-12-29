@@ -95,6 +95,11 @@ cargo test
 cargo fmt
 ```
 
+`CHANGELOG.md` is built into the app and shown on its What's new page, so keep to its
+format: a `## [version] - date` heading per release, `###` groups such as Added, and `-`
+items, which may continue on indented lines or nest one level. Only `**bold**`,
+`` `code` `` and `[links](url)` are understood.
+
 The licences page shows `src/assets/licences.json`. Regenerate it with
 `scripts/licences.sh` before a release or after changing dependencies; it needs
 [cargo-about](https://github.com/EmbarkStudios/cargo-about)

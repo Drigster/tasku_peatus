@@ -24,6 +24,16 @@ about-source = Lähtekood on saadaval { $source }is.
 about-licences = Avatud lähtekoodiga litsentsid
 licences = Litsentsid
 licences-intro = Tasku Peatus on tehtud nende avatud lähtekoodiga teekide abil. Puuduta litsentsi, et seda lugeda.
+whats-new = Mis on uut
+updated-to = Uuendatud versioonile { $version }
+updated-details = Vaata, mis selles versioonis muutus.
+this-version = See versioon
+unreleased = Avaldamata
+changes-in-english = Muudatuste loetelu on inglise keeles.
+added = Lisatud
+changed = Muudetud
+fixed = Parandatud
+removed = Eemaldatud
 custom-location = Kohandatud asukoht
 logs = Logi
 
